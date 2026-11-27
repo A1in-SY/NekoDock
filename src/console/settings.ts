@@ -45,7 +45,7 @@ export function defaultSettings(): BotSettings {
     wsUrl: 'ws://host.docker.internal:3002/', model: '', baseUrl: '', modelApi: 'openai-responses', reasoning: '',
     contextWindow: 200_000, compactLimit: 160_000, compactKeepRecentTokens: 20_000, compactSummaryMaxTokens: 4000, maxOutputTokens: 8192,
     memoryEnabled: true, memoryDailyEnabled: true, memoryDailyTime: '04:00', memoryTimezone: 'Asia/Shanghai', memoryAfterCompaction: true, memoryRecallTokens: 3000,
-    memoryModel: '', memoryBaseUrl: '', memoryEmbeddingProvider: 'none', memoryEmbeddingBaseUrl: '', memoryEmbeddingModel: '', supportsImages: true, supportsReasoning: true,
+    memoryModel: '', memoryBaseUrl: '', memoryReasoning: '', memoryEmbeddingProvider: 'none', memoryEmbeddingBaseUrl: '', memoryEmbeddingModel: '', supportsImages: true, supportsReasoning: true,
     allowCommands: false, allowFileWrites: true, taskCreatorOnly: true, persona: '', replyMode: 'random', replyProbability: 5,
     replyJudgeBaseUrl: 'https://api.typesafe.ai/v1', replyJudgeModel: 'jev-latest', replyJudgeThreshold: 0.7, replyJudgeTimeout: 3, replyJudgeInstructions: '',
     proxyEnabled: false, proxyUrl: '', proxyNoProxy: DEFAULT_NO_PROXY, proxyForTools: true,
@@ -101,6 +101,7 @@ export function validateSettings(input: unknown, existing?: BotSettings): BotSet
   for (const key of ['wsUrl', 'model', 'baseUrl', 'searchBaseUrl', 'deepseekSearchBaseUrl', 'ttsBaseUrl', 'ttsModel', 'ttsVoice', 'edgeVoice', 'replyJudgeBaseUrl', 'replyJudgeModel'] as const) config[key] = config[key].trim();
   oneOf(config.modelApi, ['openai-responses', 'openai-completions'], 'modelApi');
   oneOf(config.reasoning, ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], 'reasoning');
+  oneOf(config.memoryReasoning, ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'], 'memoryReasoning');
   oneOf(config.searchProvider, ['none', 'tavily', 'deepseek'], 'searchProvider');
   oneOf(config.ttsProvider, ['none', 'edge-tts', 'mimo'], 'ttsProvider');
   oneOf(config.replyMode, ['random', 'jev'], 'replyMode');
@@ -147,7 +148,7 @@ export function validateSettings(input: unknown, existing?: BotSettings): BotSet
 export function settingsToEnv(config: BotSettings, target: { type: 'group' | 'private'; id: string }): Record<string, string> {
   const env: Record<string, string> = {
     MEMORY_ENABLED: String(config.memoryEnabled), MEMORY_DAILY_ENABLED: String(config.memoryDailyEnabled), MEMORY_DAILY_TIME: config.memoryDailyTime, MEMORY_TIMEZONE: config.memoryTimezone,
-    MEMORY_AFTER_COMPACTION: String(config.memoryAfterCompaction), MEMORY_RECALL_TOKENS: String(config.memoryRecallTokens), MEMORY_MODEL: config.memoryModel, MEMORY_BASE_URL: config.memoryBaseUrl, MEMORY_API_KEY: config.memoryApiKey ?? '',
+    MEMORY_AFTER_COMPACTION: String(config.memoryAfterCompaction), MEMORY_RECALL_TOKENS: String(config.memoryRecallTokens), MEMORY_MODEL: config.memoryModel, MEMORY_BASE_URL: config.memoryBaseUrl, MEMORY_API_KEY: config.memoryApiKey ?? '', MEMORY_REASONING: config.memoryReasoning,
     MEMORY_EMBEDDING_PROVIDER: config.memoryEmbeddingProvider, MEMORY_EMBEDDING_BASE_URL: config.memoryEmbeddingBaseUrl, MEMORY_EMBEDDING_MODEL: config.memoryEmbeddingModel, MEMORY_EMBEDDING_API_KEY: config.memoryEmbeddingApiKey ?? '',
     AGENT_KEEP_RECENT_TOKENS: String(config.compactKeepRecentTokens), AGENT_SUMMARY_MAX_TOKENS: String(config.compactSummaryMaxTokens),
     TARGET_TYPE: target.type, TARGET_ID: target.id, NAPCAT_WS_URL: config.wsUrl, NAPCAT_TOKEN: config.napcatToken ?? '',
@@ -208,7 +209,7 @@ export function settingsFromEnv(env: Record<string, string | undefined>, persona
     ...(parsed.agentApiKey ? { modelApiKey: parsed.agentApiKey } : {}), reasoning: (parsed.agentReasoning ?? '') as BotSettings['reasoning'],
     contextWindow: parsed.agentContextWindow, compactLimit: parsed.agentCompactLimit, compactKeepRecentTokens: parsed.agentKeepRecentTokens, compactSummaryMaxTokens: parsed.agentSummaryMaxTokens, maxOutputTokens: parsed.agentMaxOutputTokens,
     memoryEnabled: parsed.memory.enabled, memoryDailyEnabled: parsed.memory.dailyEnabled, memoryDailyTime: parsed.memory.dailyTime, memoryTimezone: parsed.memory.timezone, memoryAfterCompaction: parsed.memory.afterCompaction, memoryRecallTokens: parsed.memory.recallTokens,
-    memoryModel: parsed.memory.model, memoryBaseUrl: parsed.memory.baseUrl, memoryApiKey: parsed.memory.apiKey, memoryEmbeddingProvider: parsed.memory.embeddingProvider, memoryEmbeddingBaseUrl: parsed.memory.embeddingBaseUrl, memoryEmbeddingModel: parsed.memory.embeddingModel, memoryEmbeddingApiKey: parsed.memory.embeddingApiKey,
+    memoryModel: parsed.memory.model, memoryBaseUrl: parsed.memory.baseUrl, memoryApiKey: parsed.memory.apiKey, memoryReasoning: (parsed.memory.reasoning ?? '') as BotSettings['memoryReasoning'], memoryEmbeddingProvider: parsed.memory.embeddingProvider, memoryEmbeddingBaseUrl: parsed.memory.embeddingBaseUrl, memoryEmbeddingModel: parsed.memory.embeddingModel, memoryEmbeddingApiKey: parsed.memory.embeddingApiKey,
     supportsImages: parsed.agentSupportsImages, supportsReasoning: parsed.agentSupportsReasoning,
     allowCommands: parsed.allowCommands, allowFileWrites: parsed.allowFileWrites, taskCreatorOnly: parsed.taskCreatorOnly, replyProbability: parsed.randomReplyProbability * 100,
     replyMode: parsed.replyDecision.mode, replyJudgeBaseUrl: parsed.replyDecision.baseUrl, replyJudgeModel: parsed.replyDecision.model,

@@ -14,6 +14,9 @@ test('memory control payloads include only user-controlled mutation fields',()=>
   assert.deepEqual(memoryControlPayload('update',item,'  new  '),{operation:'update',memoryId:'one',expectedRevision:4,content:'new'});
   assert.deepEqual(memoryControlPayload('disable',item),{operation:'disable',memoryId:'one',expectedRevision:4});
   assert.deepEqual(memoryControlPayload('update',item,'restored',true),{operation:'update',memoryId:'one',expectedRevision:4,content:'restored',restore:true});
+  assert.deepEqual(memoryControlPayload('update',{...item,kind:'fact'},'core fact',false,{tier:'core'}),{operation:'update',memoryId:'one',expectedRevision:4,content:'core fact',tier:'core'});
+  assert.throws(()=>memoryControlPayload('update',{...item,kind:'event'},'event',false,{tier:'core'}));
+  assert.deepEqual(memoryControlPayload('reset',undefined,undefined,false,{reprocess:true}),{operation:'reset',reprocess:true});
   assert.deepEqual(memoryControlPayload('run'),{operation:'run'});
   assert.throws(()=>memoryControlPayload('update',item,''));
 });
@@ -88,4 +91,7 @@ test('empty memory results retain a valid page without an invalid display range'
     items:[],page:1,pages:1,total:0,start:0,end:0
   });
   assert.deepEqual(memoryFilteredItems(items,'',true).map(item=>item.id),['memory-1','memory-2']);
+  const tiered=[memoryItem(1,{tier:'core'}),memoryItem(2,{tier:'detail'}),memoryItem(3)];
+  assert.deepEqual(memoryFilteredItems(tiered,'',false,'core').map(item=>item.id),['memory-1']);
+  assert.deepEqual(memoryFilteredItems(tiered,'',false,'detail').map(item=>item.id),['memory-2','memory-3']);
 });

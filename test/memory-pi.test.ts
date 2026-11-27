@@ -223,6 +223,13 @@ test('transient recall drops under budget pressure, never mutates source arrays 
   assert.ok(result.bytes>0);assert.deepEqual(messages,original);assert.equal(recalled.items.length,1);
   const text=((result.messages[0] as any).content[0].text as string);assert.equal(Object.keys(JSON.parse(text)).at(-1),'replyTargetMessageIds');
   assert.deepEqual(injectRecalledMemory(messages,prompt,recalled,{...config,contextWindow:9000},'large system',[]).messages,messages);
+  const tiered={coreProfiles:[{topic:'profile/role',content:'Engineer'}],items:[{topic:'detail/one',content:'x'.repeat(2000)}]};
+  const tight=injectRecalledMemory(messages,prompt,tiered,{contextWindow:12000,maxOutputTokens:8192} as any,'s'.repeat(1800),[]);
+  assert.ok(tight.bytes>0);
+  const parsedTight=JSON.parse((tight.messages[0] as any).content[0].text as string);
+  assert.equal(parsedTight.recalledMemory.data.coreProfiles.length,1,'core profiles survive detail trimming');
+  assert.equal(parsedTight.recalledMemory.data.items.length,0);
+  assert.deepEqual(injectRecalledMemory(messages,prompt,{coreProfiles:[],items:[]},config,'system',[]).messages,messages);
   assert.throws(()=>validateChatCheckpoint('## Recent relevant topics\nIncomplete.',4000));
 });
 

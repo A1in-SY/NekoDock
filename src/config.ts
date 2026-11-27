@@ -158,9 +158,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   try { new Intl.DateTimeFormat('en', { timeZone: memoryZone }).format(); } catch { throw new Error('MEMORY_TIMEZONE 必须为有效 IANA 时区'); }
   const embeddingProvider = env.MEMORY_EMBEDDING_PROVIDER ?? 'none';
   if (!['none', 'openai-compatible'].includes(embeddingProvider)) throw new Error('MEMORY_EMBEDDING_PROVIDER 选项无效');
+  const memoryReasoning = env.MEMORY_REASONING?.trim() ?? '';
+  if (memoryReasoning && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(memoryReasoning)) {
+    throw new Error('MEMORY_REASONING 必须为 none、minimal、low、medium、high、xhigh 或 max');
+  }
   const memory: MemoryConfig = { enabled: boolean('MEMORY_ENABLED', false), dailyEnabled: boolean('MEMORY_DAILY_ENABLED', true), dailyTime: memoryTime, timezone: memoryZone,
     afterCompaction: boolean('MEMORY_AFTER_COMPACTION', true), recallTokens: number('MEMORY_RECALL_TOKENS', 3000, 16000),
     model: env.MEMORY_MODEL?.trim() ?? '', baseUrl: memoryUrl('MEMORY_BASE_URL'), apiKey: env.MEMORY_API_KEY || undefined,
+    ...(memoryReasoning ? { reasoning: memoryReasoning } : {}),
     embeddingProvider: embeddingProvider as MemoryConfig['embeddingProvider'], embeddingBaseUrl: memoryUrl('MEMORY_EMBEDDING_BASE_URL'),
     embeddingModel: env.MEMORY_EMBEDDING_MODEL?.trim() ?? '', embeddingApiKey: env.MEMORY_EMBEDDING_API_KEY || undefined };
   for (const value of [memory.model, memory.embeddingModel]) if (value.length > 1024 || /[\x00-\x1f\x7f]/u.test(value)) throw new Error('MEMORY_MODEL 模型名称无效');

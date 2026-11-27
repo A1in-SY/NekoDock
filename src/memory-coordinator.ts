@@ -89,8 +89,13 @@ export class MemoryCoordinator {
         if (this.closed) return;
         if (this.receipts.has(control.id)) continue;
         try {
-          if ((control.operation === 'run' || control.operation === 'backfill' || control.operation === 'retry') && !this.options.config.enabled) throw new Error('MEMORY_DISABLED');
+          if ((control.operation === 'run' || control.operation === 'backfill' || control.operation === 'retry' || (control.operation === 'reset' && control.reprocess === true)) && !this.options.config.enabled) throw new Error('MEMORY_DISABLED');
           if (control.operation === 'cancel') this.runAbort?.abort();
+          if (control.operation === 'reset') {
+            this.runAbort?.abort();
+            if (this.flight) await this.flight.catch(() => {});
+            if (this.closed) return;
+          }
           store.control(control);
           this.receipts.set(control.id, { id: control.id, ok: true });
         } catch (error) {

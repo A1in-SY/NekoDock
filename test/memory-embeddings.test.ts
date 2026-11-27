@@ -37,3 +37,23 @@ test('a vector result received after memory was disabled is never installed',asy
   try {const pending=embeddings.update(new AbortController().signal);while(!started)await new Promise<void>(resolve=>setImmediate(resolve));for(const item of f.store.activeItems())f.store.control({id:`disable-${item.id}`,operation:'disable',memoryId:item.id,expectedRevision:item.revision});release();await pending;assert.deepEqual(await embeddings.search('安静',['2001'],8),[]);}
   finally{release();embeddings.close();f.cleanup();}
 });
+
+test('embedding input includes topic semantics, returns scores, and prunes orphaned vectors',async()=>{
+  const f=fixture();const embeddedInputs:string[]=[];
+  const fetcher=(async(_url,init)=>{
+    const body=JSON.parse(String(init?.body)) as {input:string[]};
+    embeddedInputs.push(...body.input);
+    return new Response(JSON.stringify({data:body.input.map((text,index)=>({index,embedding:text.includes('环境')||text.includes('安静')?[0.8,0.6]:[0,1]}))}),{headers:{'content-type':'application/json'}});
+  }) as typeof fetch;
+  const embeddings=new MemoryEmbeddings(f.file,config,f.store,fetcher);
+  try {
+    await embeddings.update(new AbortController().signal);
+    assert.ok(embeddedInputs.some(input=>input.includes('环境 安静偏好')&&input.includes('喜欢安静的地方')));
+    const scored=await embeddings.searchScored('安静',['2001'],8);
+    assert.equal(scored.length,1);assert.ok(scored[0]!.score>0.99);
+    f.store.control({id:'prune-disable',operation:'disable',memoryId:scored[0]!.item.id,expectedRevision:scored[0]!.item.revision});
+    await embeddings.update(new AbortController().signal);
+    const remaining=Number(f.store.db.prepare('SELECT COUNT(*) AS n FROM memory_vectors').get()!.n);
+    assert.equal(remaining,1);
+  }finally{embeddings.close();f.cleanup();}
+});

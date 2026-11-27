@@ -35,18 +35,26 @@ export class ConsoleMemory {
   }
   request(botId: string, value: unknown): MemoryControlRecord {
     if (!record(value)) throw new Error('记忆操作无效');
-    const allowed = ['operation','memoryId','expectedRevision','content','restore','from','to','jobId'];
+    const allowed = ['operation','memoryId','expectedRevision','content','restore','tier','from','to','jobId','reprocess'];
     if (Object.keys(value).some(key => !allowed.includes(key))) throw new Error('记忆操作包含未知字段');
-    if (!['run','backfill','cancel','update','disable','retry'].includes(String(value.operation))) throw new Error('记忆操作无效');
+    if (!['run','backfill','cancel','update','disable','retry','reset'].includes(String(value.operation))) throw new Error('记忆操作无效');
     const operation = value.operation as MemoryControl['operation'];
     const input: MemoryControl = {id:randomUUID(),operation};
     if (operation === 'retry') {
       if (!identity(value.jobId)) throw new Error('记忆作业无效');
       input.jobId = value.jobId;
     }
+    if (value.reprocess !== undefined) {
+      if (operation !== 'reset' || typeof value.reprocess !== 'boolean') throw new Error('记忆重置参数无效');
+      input.reprocess = value.reprocess;
+    }
     if (value.restore !== undefined) {
       if (operation !== 'update' || typeof value.restore !== 'boolean') throw new Error('记忆恢复标记无效');
       input.restore = value.restore;
+    }
+    if (value.tier !== undefined) {
+      if (operation !== 'update' || (value.tier !== 'core' && value.tier !== 'detail')) throw new Error('记忆层级无效');
+      input.tier = value.tier;
     }
     if (operation === 'update' || operation === 'disable') {
       if (!identity(value.memoryId) || !count(value.expectedRevision) || value.expectedRevision < 1) throw new Error('记忆版本无效，请刷新后重试');
@@ -72,6 +80,7 @@ export class ConsoleMemory {
         const item = this.view(botId).view?.items.find(item => item.id === input.memoryId);
         if (!item) throw new Error('记忆不存在或尚未同步');
         if (item.revision !== input.expectedRevision) throw new Error('记忆版本冲突，请刷新后重试');
+        if (input.tier === 'core' && item.kind === 'event') throw new Error('经历类记忆不能设为核心画像');
       }
       const createdAt = Date.now();
       this.db.prepare("INSERT INTO memory_controls(id,bot_id,request_cipher,status,created_at) VALUES(?,?,?,'pending',?)").run(input.id,botId,this.deps.encrypt(input),createdAt);
@@ -92,6 +101,7 @@ export class ConsoleMemory {
     for (const item of view.items) {
       if (!record(item) || !identity(item.id) || !count(item.revision) || typeof item.content !== 'string' || item.content.length > 4000 || !Array.isArray(item.sources) || item.sources.length > 50 ||
         !['active','superseded','disabled'].includes(String(item.status)) || !['fact','preference','event'].includes(String(item.kind)) || !['person','conversation'].includes(String(item.scope)) ||
+        (item.tier !== undefined && item.tier !== 'core' && item.tier !== 'detail') ||
         typeof item.topic !== 'string' || item.topic.length > 500 || !(item.subjectUserId === null || typeof item.subjectUserId === 'string') || !count(item.createdAt) || !count(item.updatedAt)) throw new Error('记忆条目同步数据无效');
       for (const source of item.sources) if (!record(source) || typeof source.sourceId !== 'string' || source.sourceId.length > 300 || typeof source.quote !== 'string' || source.quote.length > 8000) throw new Error('记忆来源同步数据无效');
     }

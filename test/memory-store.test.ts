@@ -348,3 +348,81 @@ test('console disable excludes restoration evidence already present at the time 
     assert.ok(!f.store.history().messages.some(source=>source.seq===1));
   }finally{f.close();}
 });
+
+test('tier validation enforces core constraints, concise agent content, and supports admin tier update',()=>{
+  const f=fixture();try{
+    f.store.initialize(true);f.incoming('one','我是一名后端工程师');f.incoming('two','昨天去爬山了');
+    f.store.request('manual','tier:1');const job=f.store.claim()!,batch=f.store.batch(job.id)!;
+    assert.throws(()=>f.store.validateProposals(job.id,batch.throughSeq,[proposal(2,'昨天去爬山了',{kind:'event',tier:'core',topic:'life/hike'})]),
+      (error:unknown)=>error instanceof MemoryValidationError&&error.code==='MEMORY_CORE_EVENT_INVALID');
+    assert.throws(()=>f.store.validateProposals(job.id,batch.throughSeq,[proposal(1,'我是一名后端工程师',{kind:'fact',tier:'core',topic:'profile/job',content:'长'.repeat(801)})]),
+      (error:unknown)=>error instanceof MemoryValidationError&&error.code==='MEMORY_CONTENT_TOO_LONG');
+    const valid=f.store.validateProposals(job.id,batch.throughSeq,[
+      proposal(1,'我是一名后端工程师',{kind:'fact',tier:'core',topic:'profile/job',content:'后端工程师'}),
+      proposal(2,'昨天去爬山了',{kind:'event',tier:'detail',topic:'life/hike',content:'去爬山'}),
+    ]);
+    f.store.publish(job.id,batch.throughSeq,valid);
+    assert.equal(f.store.coreMemories(['2001']).length,1);
+    assert.equal(f.store.coreMemories(['2001'])[0]!.tier,'core');
+    const hike=f.store.search({kind:'event'})[0]!;
+    assert.throws(()=>f.store.control({id:'tier:bad',operation:'update',memoryId:hike.id,expectedRevision:1,content:'爬山',tier:'core'}),/MEMORY_CORE_EVENT_INVALID/);
+    const jobItem=f.store.search({kind:'fact'})[0]!;
+    f.store.control({id:'tier:demote',operation:'update',memoryId:jobItem.id,expectedRevision:1,content:'资深后端工程师',tier:'detail'});
+    assert.equal(f.store.get(jobItem.id)!.tier,'detail');
+    assert.equal(f.store.coreMemories(['2001']).length,0);
+  }finally{f.close();}
+});
+
+test('consolidation batch skips scheduled broadcasts and forward-only revisions without altering archive history',()=>{
+  const f=fixture();try{
+    f.store.enableChatProjection();f.store.initialize(true);
+    f.incoming('one','[聊天记录]','2001',100);
+    f.chat.recordForwardContent({messageId:'one',revision:1,deadline:Date.now(),contents:[{type:'forward',path:'s0',status:'ready',nodes:[{path:'s0/n0',senderName:'QQ用户',segments:[{type:'text',text:'大量转发内容'.repeat(200)}]}]}]});
+    f.chat.recordTaskReply('sched-1','每日金价播报 800 元/克','task-1',f.chat.recorder.conversationId);
+    f.incoming('two','我喜欢喝乌龙茶','2001',200);
+    const job=f.store.request('manual','filter:1')!;f.store.claim();
+    const batch=f.store.batch(job.id)!;
+    assert.ok(batch.sources.every(source=>!source.id.startsWith('revision:')));
+    assert.ok(batch.sources.every(source=>!source.text.includes('每日金价播报')));
+    assert.ok(batch.sources.some(source=>source.id==='in:two'));
+    // Archive history remains completely intact for search_chat_history.
+    assert.ok(f.store.history({query:'大量转发内容'}).messages.length>=1);
+  }finally{f.close();}
+});
+
+test('recallScored filters participant scope in SQL before ranking so unrelated memories never crowd out the speaker',()=>{
+  const f=fixture();try{
+    f.store.initialize(true);
+    for(let i=0;i<30;i++)f.incoming(`other-${i}`,`咖啡话题背景${i}`,'9999',100+i);
+    f.incoming('mine','我只喝手冲咖啡','2001',200);
+    const job=f.store.request('manual','scope:1')!;f.store.claim();
+    const batch=f.store.batch(job.id)!;
+    f.store.publish(job.id,batch.throughSeq,[
+      ...batch.sources.filter(s=>s.senderId==='9999').map((s,i)=>({operation:'upsert' as const,scope:'person' as const,subjectUserId:'9999',kind:'fact' as const,topic:`other/coffee-${i}`,content:`${'很长的其他人的咖啡讨论内容。'.repeat(20)}${i}`,sources:[{sourceId:s.id,quote:s.text}]})),
+      {operation:'upsert',scope:'person',subjectUserId:'2001',kind:'preference',topic:'diet/coffee',content:'只喝手冲咖啡',sources:[{sourceId:'in:mine',quote:'我只喝手冲咖啡'}]},
+    ]);
+    const hits=f.store.recallScored('咖啡',['2001'],8);
+    assert.equal(hits.length,1);assert.equal(hits[0]!.item.topic,'diet/coffee');
+  }finally{f.close();}
+});
+
+test('reset control clears items, exclusions, jobs and vectors and optionally reprocesses full history',()=>{
+  const f=fixture();try{
+    f.store.initialize(true);f.incoming('one','我喜欢咖啡');f.incoming('two','我不吃香菜');
+    let job=f.store.request('manual','pre-reset')!;f.store.claim();
+    f.store.publish(job.id,2,[preference('in:one','我喜欢咖啡')]);
+    const item=f.store.search()[0]!;
+    f.store.control({id:'dis-1',operation:'disable',memoryId:item.id,expectedRevision:1});
+    f.store.db.exec('CREATE TABLE IF NOT EXISTS memory_vectors(model_key TEXT,item_id TEXT,revision INTEGER,vector_json TEXT)');
+    f.store.db.prepare('INSERT INTO memory_vectors VALUES(?,?,?,?)').run('k',item.id,1,'[1,0]');
+    const reset=f.store.control({id:'reset-1',operation:'reset',reprocess:true});
+    assert.equal(reset.accepted,true);assert.ok(reset.jobId);
+    assert.equal(f.store.search({includeInactive:true}).length,0);
+    assert.equal(f.store.cursor(),0);
+    assert.equal(Number(f.store.db.prepare('SELECT COUNT(*) AS n FROM memory_exclusions').get()!.n),0);
+    assert.equal(Number(f.store.db.prepare('SELECT COUNT(*) AS n FROM memory_vectors').get()!.n),0);
+    job=f.store.claim()!;assert.equal(job.fromSeq,0);assert.equal(job.throughSeq,2);
+    f.store.control({id:'reset-2',operation:'reset',reprocess:false});
+    assert.equal(f.store.cursor(),2);assert.equal(f.store.claim(),null);
+  }finally{f.close();}
+});

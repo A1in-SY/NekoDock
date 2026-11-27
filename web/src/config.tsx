@@ -482,10 +482,11 @@ export function Configuration({
           {toggle("每日定时整理", "memoryDailyEnabled", "每天按选定时区整理新增聊天；停机错过后合并补跑。")}
           {draft.memoryDailyEnabled && <div className="form-grid">{field("每日时间", "memoryDailyTime", "24 小时制。", "time")}{field("调度时区", "memoryTimezone", "IANA 时区，例如 Asia/Shanghai。")}</div>}
           {toggle("会话压缩后整理", "memoryAfterCompaction", "主会话成功压缩后异步整理，不增加主会话忙碌时间。")}
-          <div className="form-grid">{field("召回预算 · tokens", "memoryRecallTokens", "每轮最多 8 条相关记忆，空间不足时进一步缩减。", "number", false, {min:1,max:16000,step:1})}</div>
+          <div className="form-grid">{field("召回预算 · tokens", "memoryRecallTokens", "自动注入核心画像与最多 8 条相关细节记忆的估算 Token 上限，空间不足时自动缩减。", "number", false, {min:1,max:16000,step:1})}</div>
           <hr className="form-divider"/><h3 className="form-subtitle">整理模型</h3><div className="form-grid">
             {field("模型 ID", "memoryModel", "留空复用当前对话模型；整理使用独立提示词、工具和运行上下文。", "text", true)}
             {field("API Base URL", "memoryBaseUrl", "留空复用当前对话服务地址，协议沿用实例选择。", "url", true)}
+            {select("整理思考等级", "memoryReasoning", [["", "默认（复用对话模型时沿用其设置）"], ["none", "none · 关闭"], ["minimal", "minimal"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max"]], "适度思考有助于筛选高价值记忆并避免重复建条。")}
             {secret("整理 API Key", "memoryApiKey")}
           </div><Notice>未单独填写密钥时复用对话模型密钥。后台整理不发送 QQ 消息，也不占用主会话的处理状态。</Notice>
           <hr className="form-divider"/><h3 className="form-subtitle">语义检索</h3><div className="form-grid">

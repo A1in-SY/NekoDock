@@ -1,5 +1,7 @@
 import type { RunObserver } from './types.js';
 
+export type MemoryTier = 'core' | 'detail';
+
 export interface MemoryConfig {
   enabled: boolean;
   dailyEnabled: boolean;
@@ -10,6 +12,7 @@ export interface MemoryConfig {
   model: string;
   baseUrl: string;
   apiKey?: string;
+  reasoning?: string;
   embeddingProvider: 'none' | 'openai-compatible';
   embeddingBaseUrl: string;
   embeddingModel: string;
@@ -37,6 +40,7 @@ export interface MemoryItem {
   scope: 'person' | 'conversation';
   subjectUserId: string | null;
   kind: 'fact' | 'preference' | 'event';
+  tier?: MemoryTier;
   topic: string;
   content: string;
   occurredAt: number | null;
@@ -57,6 +61,7 @@ export interface MemoryChange {
   scope?: 'person' | 'conversation';
   subjectUserId?: string | null;
   kind?: 'fact' | 'preference' | 'event';
+  tier?: MemoryTier;
   topic?: string;
   content?: string;
   occurredAt?: number | null;
@@ -123,14 +128,34 @@ export interface MemoryRunner {
 }
 export interface MemoryControl {
   id: string;
-  operation: 'run' | 'backfill' | 'cancel' | 'update' | 'disable' | 'retry';
+  operation: 'run' | 'backfill' | 'cancel' | 'update' | 'disable' | 'retry' | 'reset';
   jobId?: string;
   memoryId?: string;
   expectedRevision?: number;
   restore?: boolean;
+  tier?: MemoryTier;
   content?: string;
   from?: number;
   to?: number;
+  reprocess?: boolean;
+}
+
+export interface RecalledMemoryEntry {
+  scope: 'person' | 'conversation';
+  subjectUserId?: string;
+  subjectName?: string;
+  kind: 'fact' | 'preference' | 'event';
+  tier: MemoryTier;
+  topic: string;
+  content: string;
+  occurredDate?: string;
+  validUntil?: string;
+}
+
+export interface RecalledMemoryBundle {
+  coreProfiles: RecalledMemoryEntry[];
+  items: RecalledMemoryEntry[];
+  historicalBackground: true;
 }
 export interface MemoryView {
   enabled: boolean;

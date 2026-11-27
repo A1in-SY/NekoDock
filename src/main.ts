@@ -22,7 +22,8 @@ import { probeNetwork } from './network-probe.js';
 import { MemoryStore } from './memory-store.js';
 import { MemoryCoordinator, type MemoryReceipt } from './memory-coordinator.js';
 import { MemoryEmbeddings } from './memory-embeddings.js';
-import type { MemoryControl, MemoryItem, MemoryView } from './memory-contract.js';
+import { buildMemoryRecall } from './memory-recall.js';
+import type { MemoryControl, MemoryView } from './memory-contract.js';
 import { recoverMemoryCompactions } from './memory-compaction-recovery.js';
 import { WorkerIncomingImages } from './incoming-image-cache.js';
 import { createIncomingImageRemote } from './incoming-image-remote.js';
@@ -168,23 +169,23 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
         },
       },
       recall: async batch => {
-        const targets = batch.messages.filter(message => message.trigger);
-        const subjectIds = [...new Set(targets.map(message => message.senderId))];
-        const query = targets.map(message => message.text).join('\n').slice(0, 4000);
-        const candidates = memoryStore.recall(query, subjectIds, config.memory.recallTokens, 8);
-        if (embeddings && query) {
-          try { candidates.push(...await embeddings.search(query, subjectIds, 8, controller.signal)); }
-          catch { if (!controller.signal.aborted) logEvent(logger,'warn','memory.recall.semantic_failed'); }
-        }
-        const selected: MemoryItem[] = []; const ids = new Set<string>(); let bytes = 0;
-        for (const item of candidates) {
-          if (ids.has(item.id)) continue;
-          const size = Buffer.byteLength(JSON.stringify(item));
-          if (bytes + size > config.memory.recallTokens || selected.length >= 8) continue;
-          selected.push(item); ids.add(item.id); bytes += size;
-        }
-        logEvent(logger, 'info', 'memory.recall.completed', { items: selected.length, estimated_tokens: bytes });
-        return { items: selected, historicalBackground: true };
+        const result = await buildMemoryRecall({
+          memoryStore,
+          embeddings,
+          recallTokens: config.memory.recallTokens,
+          sessionId: () => store.getSessionId(),
+          lookupSender: messageId => store.senderForMessage(messageId),
+          onSemanticError: () => { if (!controller.signal.aborted) logEvent(logger, 'warn', 'memory.recall.semantic_failed'); },
+        }, batch, controller.signal);
+        logEvent(logger, 'info', 'memory.recall.completed', {
+          items: result.stats.items,
+          core_items: result.stats.coreItems,
+          detail_items: result.stats.detailItems,
+          keyword_candidates: result.stats.keywordCandidates,
+          semantic_candidates: result.stats.semanticCandidates,
+          estimated_tokens: result.stats.estimatedTokens,
+        });
+        return result.bundle ?? undefined;
       },
     } : {}),
     onCompacted: info => memory?.onCompacted(info),
@@ -192,10 +193,17 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   const memoryHome = join(config.dataDir, 'memory-agent');
   const memoryWorkspace = join(config.dataDir, 'memory-workspace');
   for (const directory of [memoryHome, memoryWorkspace]) mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const memoryUsesChatModel = !config.memory.model && !config.memory.baseUrl;
+  const memoryReasoningRaw = config.memory.reasoning || (memoryUsesChatModel ? (config.agentReasoning ?? '') : '');
+  const memorySupportsReasoning = config.memory.reasoning
+    ? config.memory.reasoning !== 'none'
+    : (memoryUsesChatModel ? config.agentSupportsReasoning : false);
+  const memoryReasoning = !memorySupportsReasoning || !memoryReasoningRaw || memoryReasoningRaw === 'none'
+    ? 'off' : memoryReasoningRaw;
   const memoryRunner = new PiRunner({
     home: memoryHome, workspace: memoryWorkspace, model: config.memory.model || config.agentModel || '',
     baseUrl: config.memory.baseUrl || config.agentBaseUrl || '', apiKey: config.memory.apiKey ?? config.agentApiKey,
-    api: config.agentApi, supportsReasoning: config.agentSupportsReasoning, reasoning: 'off', supportsImages: false,
+    api: config.agentApi, supportsReasoning: memorySupportsReasoning, reasoning: memoryReasoning, supportsImages: false,
     contextWindow: config.agentContextWindow, compactLimit: config.agentCompactLimit,
     maxOutputTokens: Math.min(config.agentMaxOutputTokens, 8192), timeoutMs: Math.min(config.agentTimeoutMs, 180_000),
     allowCommands: false, allowFileWrites: false, persona: '', targetType: config.target.type,

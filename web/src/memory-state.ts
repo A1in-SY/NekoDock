@@ -1,14 +1,18 @@
-import type { MemoryControl, MemoryItem, MemoryView } from '../../src/memory-contract.ts';
+import type { MemoryControl, MemoryItem, MemoryTier, MemoryView } from '../../src/memory-contract.ts';
 export interface MemoryCommand extends MemoryControl {
   status: 'pending' | 'completed' | 'failed'; error: string | null; createdAt: number; finishedAt: number | null;
 }
 export interface MemoryPage { view: MemoryView | null; updatedAt: number | null; controls: MemoryCommand[] }
 export const memoryStates = {active:'有效',superseded:'已替代',disabled:'已停用'} as const;
+export const memoryTiers = {core:'核心画像',detail:'按需细节'} as const;
 export const memoryJobStates = {pending:'等待整理',running:'整理中',completed:'已完成',failed:'失败',cancelled:'已取消'} as const;
 export const memoryReasons = {daily:'每日定时',compaction:'会话压缩后',manual:'手动整理',backfill:'历史回填',control:'管理操作'} as const;
-export function memoryFilteredItems(items: readonly MemoryItem[], query: string, includeInactive: boolean): MemoryItem[] {
+export function memoryFilteredItems(items: readonly MemoryItem[], query: string, includeInactive: boolean, tierFilter: 'all' | MemoryTier = 'all'): MemoryItem[] {
   const search = query.trim().toLowerCase();
-  return items.filter(item => (includeInactive || item.status === 'active') && `${item.content} ${item.topic} ${item.subjectUserId ?? ''}`.toLowerCase().includes(search));
+  return items.filter(item =>
+    (includeInactive || item.status === 'active')
+    && (tierFilter === 'all' || (item.tier ?? 'detail') === tierFilter)
+    && `${item.content} ${item.topic} ${item.subjectUserId ?? ''}`.toLowerCase().includes(search));
 }
 export function memoryListPage<T>(items: readonly T[], requestedPage: number, pageSize: number) {
   const total = items.length, pages = Math.max(1, Math.ceil(total / pageSize));
@@ -23,11 +27,15 @@ export function memoryRange(from: string, to: string): {from:number;to:number} {
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || memoryLocalTime(start) !== from || memoryLocalTime(end) !== to) throw new Error('请选择有效的起止时间');
   return {from:start,to:end};
 }
-export function memoryControlPayload(operation: MemoryControl['operation'], item?: {id:string;revision:number}, content?: string, restore = false): Omit<MemoryControl,'id'> {
+export function memoryControlPayload(operation: MemoryControl['operation'], item?: {id:string;revision:number;kind?:MemoryItem['kind']}, content?: string, restore = false, options?: {tier?: MemoryTier; reprocess?: boolean}): Omit<MemoryControl,'id'> {
   if (operation === 'update' || operation === 'disable') {
     if (!item || !Number.isSafeInteger(item.revision) || item.revision < 1) throw new Error('请重新选择记忆');
     if (operation === 'update' && (!content?.trim() || content.length > 4000)) throw new Error('记忆内容必须为 1 至 4000 字符');
-    return {operation,memoryId:item.id,expectedRevision:item.revision,...(operation==='update'?{content:content!.trim(),...(restore?{restore:true}:{})}:{})};
+    if (operation === 'update' && options?.tier === 'core' && item.kind === 'event') throw new Error('经历类记忆不能设为核心画像');
+    return {operation,memoryId:item.id,expectedRevision:item.revision,...(operation==='update'?{content:content!.trim(),...(restore?{restore:true}:{}),...(options?.tier?{tier:options.tier}:{})}:{})};
+  }
+  if (operation === 'reset') {
+    return {operation,...(options?.reprocess!==undefined?{reprocess:options.reprocess}:{})};
   }
   return {operation};
 }

@@ -45,8 +45,12 @@ test('memory controls remain pending until Worker receipts, enforce revisions an
   assert.equal(db.memory.view(bot.id).controls[0]!.status,'completed');assert.equal(db.memory.snapshot(bot.id).controls.length,0);
   db.memory.sync(bot.id,{view:view(),receipts:[{id:control.id,ok:true}]});
   assert.equal(db.memory.view(bot.id).view!.version,2,'stale snapshots cannot overwrite new views');
-  const restore=db.memory.request(bot.id,{operation:'update',memoryId:'memory-one',expectedRevision:2,content:'restored synthetic content',restore:true});
+  const restore=db.memory.request(bot.id,{operation:'update',memoryId:'memory-one',expectedRevision:2,content:'restored synthetic content',restore:true,tier:'core'});
   assert.equal(db.memory.snapshot(bot.id).controls.find(control=>control.id===restore.id)!.restore,true);
+  assert.equal(db.memory.snapshot(bot.id).controls.find(control=>control.id===restore.id)!.tier,'core');
+  const reset=db.memory.request(bot.id,{operation:'reset',reprocess:true});
+  assert.equal(reset.operation,'reset');assert.equal(reset.reprocess,true);
+  assert.throws(()=>db.memory.request(bot.id,{operation:'reset',reprocess:'yes'}),/重置参数无效/);
 });
 
 test('invalid or excessive controls do not become successful operations and errors are sanitized',t=>{
@@ -73,9 +77,10 @@ test('retry controls require a failed job from the same instance and stay asynch
 
 test('legacy instances preserve disabled memory while new defaults and secret fields round trip',()=>{
   assert.equal(defaultSettings().memoryEnabled,true);assert.equal(normalizeSettings({}).memoryEnabled,false);
-  const settings=validateSettings({...defaultSettings(),memoryModel:'example-model',memoryBaseUrl:'http://127.0.0.1:9999/v1',memoryApiKey:'synthetic-key',memoryEmbeddingProvider:'openai-compatible',memoryEmbeddingBaseUrl:'http://127.0.0.1:9998/v1',memoryEmbeddingModel:'example-embedding',memoryEmbeddingApiKey:'synthetic-embedding-key'});
+  const settings=validateSettings({...defaultSettings(),memoryModel:'example-model',memoryBaseUrl:'http://127.0.0.1:9999/v1',memoryApiKey:'synthetic-key',memoryReasoning:'medium',memoryEmbeddingProvider:'openai-compatible',memoryEmbeddingBaseUrl:'http://127.0.0.1:9998/v1',memoryEmbeddingModel:'example-embedding',memoryEmbeddingApiKey:'synthetic-embedding-key'});
   const parsed=loadConfig(settingsToEnv(settings,{type:'group',id:'12345'}));
-  assert.equal(parsed.memory.model,'example-model');assert.equal(parsed.memory.dailyTime,'04:00');assert.equal(parsed.memory.apiKey,'synthetic-key');assert.equal(parsed.memory.embeddingApiKey,'synthetic-embedding-key');
+  assert.equal(parsed.memory.model,'example-model');assert.equal(parsed.memory.dailyTime,'04:00');assert.equal(parsed.memory.apiKey,'synthetic-key');assert.equal(parsed.memory.reasoning,'medium');assert.equal(parsed.memory.embeddingApiKey,'synthetic-embedding-key');
+  assert.throws(()=>validateSettings({...settings,memoryReasoning:'invalid' as never}),/memoryReasoning/);
   assert.equal(parsed.agentKeepRecentTokens,20_000);assert.equal(parsed.agentSummaryMaxTokens,4000);
   assert.equal(validateSettings({maxOutputTokens:512}).compactSummaryMaxTokens,512);
   assert.equal(validateSettings({compactLimit:16_000,maxOutputTokens:512}).compactKeepRecentTokens,4000);

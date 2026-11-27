@@ -10,7 +10,8 @@ export interface BotSettings {
   reasoning: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   contextWindow: number; compactLimit: number; compactKeepRecentTokens: number; compactSummaryMaxTokens: number; persona: string;
   memoryEnabled: boolean; memoryDailyEnabled: boolean; memoryDailyTime: string; memoryTimezone: string; memoryAfterCompaction: boolean; memoryRecallTokens: number;
-  memoryModel: string; memoryBaseUrl: string; memoryApiKey?: string; memoryEmbeddingProvider: 'none' | 'openai-compatible'; memoryEmbeddingBaseUrl: string; memoryEmbeddingModel: string; memoryEmbeddingApiKey?: string;
+  memoryModel: string; memoryBaseUrl: string; memoryApiKey?: string; memoryReasoning: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  memoryEmbeddingProvider: 'none' | 'openai-compatible'; memoryEmbeddingBaseUrl: string; memoryEmbeddingModel: string; memoryEmbeddingApiKey?: string;
   replyMode: 'random' | 'jev'; replyProbability: number;
   replyJudgeBaseUrl: string; replyJudgeModel: string; replyJudgeApiKey?: string; replyJudgeThreshold: number; replyJudgeTimeout: number; replyJudgeInstructions: string;
   searchProvider: 'none' | 'tavily' | 'deepseek'; tavilyApiKey?: string; searchBaseUrl: string; searchDepth: 'basic' | 'advanced'; searchResults: number; searchTimeout: number;
