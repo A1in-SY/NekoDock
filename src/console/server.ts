@@ -27,6 +27,8 @@ import { contentPlugin } from '../plugin-system/registry.js';
 import type { MonitorResource } from '../activity-contract.js';
 import type { ActivityOwner } from './activities.js';
 import { beginActivity, withActivityReporter } from '../activity.js';
+import { SKILL_LIMITS } from '../skill-contract.js';
+import { extractSkillZip } from '../skill-zip.js';
 
 export interface ConsoleOptions {
  dataDir:string; docker:DockerClient; staticDir?:string; timers?:boolean; logPollMs?:number; conversationHeartbeatMs?:number;
@@ -64,6 +66,7 @@ export async function createConsole(options:ConsoleOptions){
  const app=Fastify({logger:false,bodyLimit:4*1024*1024,requestTimeout:30000});
  await app.register(cookie);
  app.addContentTypeParser('application/octet-stream',(_req,payload,done)=>done(null,payload));
+ app.addContentTypeParser('application/zip',{parseAs:'buffer',bodyLimit:SKILL_LIMITS.maxZipBytes},(_req,body,done)=>done(null,body));
  const streams=new Set<{response:ServerResponse;token:unknown}>();const timers:NodeJS.Timeout[]=[];
  let lastCursor=db.getEventCursor();let sampling=false;let lastGatewayState='';
  const networkCounters=new Map<string,ResourceCounters>();
@@ -108,7 +111,7 @@ export async function createConsole(options:ConsoleOptions){
  app.setErrorHandler((error,_req,reply)=>{
   // Validation errors are deliberately written by our validators; never serialize request bodies or credentials.
   const message=error instanceof Error?error.message:'';
-  const safe=/^(?:停止|该轮|更新实例|插件|内置插件|记忆|配置|实例|群聊|私聊|相同|同一|数据卷|管理员|密码|请求|会话|任务|时间|分页|模型|自定义|人格|未知配置|运行|Worker|生效|控制台|NapCat|连接|[a-zA-Z]+(?:[A-Z][a-z]+)* (?:必须|类型|内容|无效))/u.test(message)&&message.length<300;
+  const safe=/^(?:停止|该轮|更新实例|插件|内置插件|记忆|技能|SKILL\.md|包含脚本|单个实例|全局技能库|当前实例|不能删除|配置|实例|群聊|私聊|相同|同一|数据卷|管理员|密码|请求|会话|任务|时间|分页|模型|自定义|人格|未知配置|运行|Worker|生效|控制台|NapCat|连接|[a-zA-Z]+(?:[A-Z][a-z]+)* (?:必须|类型|内容|无效))/u.test(message)&&message.length<300;
   const status=message.includes('版本冲突')?409:(error as {statusCode?:number}).statusCode??400;
   reply.code(status>=400&&status<500?status:500).send({error:safe?message:'请求未完成，请检查配置或服务日志'});
  });
@@ -142,6 +145,26 @@ export async function createConsole(options:ConsoleOptions){
  app.put<{Params:{id:string}}>('/api/model-presets/:id',async(req)=>db.modelPresets.update(req.params.id,req.body));
  app.delete<{Params:{id:string}}>('/api/model-presets/:id',async(req)=>{db.modelPresets.delete(req.params.id,object(req.body).expectedRevision);return {ok:true};});
  app.post<{Params:{id:string}}>('/api/bots/:id/model-presets',async(req,reply)=>reply.code(201).send(db.modelPresets.fromBot(req.params.id,req.body)));
+ app.get('/api/skills',async()=>db.skills.listGlobal());
+ app.get<{Params:{skillId:string}}>('/api/skills/:skillId',async(req)=>db.skills.getGlobal(req.params.skillId));
+ app.post('/api/skills',async(req,reply)=>{const skill=db.skills.createGlobal(req.body);changes();return reply.code(201).send(skill);});
+ app.post<{Querystring:{skillId?:string;expectedRevision?:string}}>('/api/skills/import-zip',{bodyLimit:SKILL_LIMITS.maxZipBytes},async(req,reply)=>{
+  if(!Buffer.isBuffer(req.body))throw new Error('技能压缩包请使用 application/zip 上传');
+  const files=extractSkillZip(req.body);
+  if(req.query.skillId){
+   const skill=db.skills.updateGlobal(req.query.skillId,Number(req.query.expectedRevision),{files});changes();return skill;
+  }
+  const skill=db.skills.createGlobalFromFiles(files);changes();return reply.code(201).send(skill);
+ });
+ app.put<{Params:{skillId:string}}>('/api/skills/:skillId',async(req)=>{
+  const body=object(req.body);const skill=db.skills.updateGlobal(req.params.skillId,body.expectedRevision,body);changes();return skill;
+ });
+ app.post<{Params:{skillId:string}}>('/api/skills/:skillId/rollback',async(req)=>{
+  const body=object(req.body);const skill=db.skills.rollbackGlobal(req.params.skillId,body.expectedRevision,body.targetRevision);changes();return skill;
+ });
+ app.delete<{Params:{skillId:string}}>('/api/skills/:skillId',async(req)=>{
+  db.skills.deleteGlobal(req.params.skillId,object(req.body).expectedRevision);changes();return {ok:true};
+ });
  app.get('/api/plugins',async()=>db.plugins.catalog());
  app.get<{Params:{id:string}}>('/api/bots/:id/plugins',async(req)=>db.plugins.list(req.params.id));
  app.get<{Params:{id:string};Querystring:{limit?:string}}>('/api/bots/:id/plugins/jobs',async(req)=>db.plugins.jobs(req.params.id,numeric(req.query.limit,50)));
@@ -249,6 +272,34 @@ export async function createConsole(options:ConsoleOptions){
  for(const operation of ['run','reset-state'] as const)app.post<{Params:{id:string;taskId:string}}>(`/api/bots/:id/tasks/:taskId/${operation}`,async(req,reply)=>{
   const result=db.tasks.request(req.params.id,req.params.taskId,operation);changes();
   logEvent(logger,'info','console.schedule.control_requested',{botId:req.params.id,task_id:req.params.taskId,operation});return reply.code(202).send(result);
+ });
+ app.get<{Params:{id:string}}>('/api/bots/:id/skills',async(req)=>db.skills.botView(req.params.id));
+ app.put<{Params:{id:string;skillId:string}}>('/api/bots/:id/skills/bindings/:skillId',async(req)=>{
+  const view=db.skills.setGlobalBinding(req.params.id,req.params.skillId,object(req.body).enabled);changes();return view;
+ });
+ app.get<{Params:{id:string;skillId:string}}>('/api/bots/:id/skills/:skillId',async(req)=>db.skills.getInstance(req.params.id,req.params.skillId));
+ app.post<{Params:{id:string}}>('/api/bots/:id/skills',async(req,reply)=>{
+  const skill=db.skills.createInstance(req.params.id,req.body);changes();return reply.code(201).send(skill);
+ });
+ app.post<{Params:{id:string};Querystring:{skillId?:string;expectedRevision?:string}}>('/api/bots/:id/skills/import-zip',{bodyLimit:SKILL_LIMITS.maxZipBytes},async(req,reply)=>{
+  if(!Buffer.isBuffer(req.body))throw new Error('技能压缩包请使用 application/zip 上传');
+  const files=extractSkillZip(req.body);
+  if(req.query.skillId){
+   const skill=db.skills.updateInstance(req.params.id,req.query.skillId,Number(req.query.expectedRevision),{files});changes();return skill;
+  }
+  const skill=db.skills.createInstance(req.params.id,{files});changes();return reply.code(201).send(skill);
+ });
+ app.put<{Params:{id:string;skillId:string}}>('/api/bots/:id/skills/:skillId',async(req)=>{
+  const body=object(req.body);const skill=db.skills.updateInstance(req.params.id,req.params.skillId,body.expectedRevision,body);changes();return skill;
+ });
+ app.post<{Params:{id:string;skillId:string}}>('/api/bots/:id/skills/:skillId/rollback',async(req)=>{
+  const body=object(req.body);const skill=db.skills.rollbackInstance(req.params.id,req.params.skillId,body.expectedRevision,body.targetRevision);changes();return skill;
+ });
+ app.post<{Params:{id:string;skillId:string}}>('/api/bots/:id/skills/:skillId/promote',async(req,reply)=>{
+  const skill=db.skills.promoteInstanceToGlobal(req.params.id,req.params.skillId);changes();return reply.code(201).send(skill);
+ });
+ app.delete<{Params:{id:string;skillId:string}}>('/api/bots/:id/skills/:skillId',async(req)=>{
+  const skill=db.skills.deleteInstance(req.params.id,req.params.skillId,object(req.body).expectedRevision);changes();return skill;
  });
  app.get<{Querystring:{from?:string;to?:string}}>('/api/metrics',async(req)=>{
   const from=numeric(req.query.from,Date.now()-3600000),to=numeric(req.query.to,Date.now());
@@ -395,6 +446,15 @@ export async function createConsole(options:ConsoleOptions){
  });
  app.post<{Params:{id:string}}>('/internal/workers/:id/tasks/applied',async(req)=>{
   await worker(req);const result=db.tasks.applied(req.params.id,req.body);changes();return result;
+ });
+ app.get<{Params:{id:string}}>('/internal/workers/:id/skills',async(req)=>{await worker(req);return db.skills.workerManifest(req.params.id);});
+ app.get<{Params:{id:string}}>('/internal/workers/:id/skills/bundle',async(req)=>{await worker(req);return db.skills.workerBundle(req.params.id);});
+ app.post<{Params:{id:string}}>('/internal/workers/:id/skills/applied',async(req)=>{
+  await worker(req);const result=db.skills.markApplied(req.params.id,req.body);changes();return result;
+ });
+ app.post<{Params:{id:string}}>('/internal/workers/:id/skills/manage',{bodyLimit:4*1024*1024},async(req)=>{
+  await worker(req);const body=object(req.body);const result=db.skills.manage(req.params.id,body.operationId,body.request,body.actorId);changes();
+  logEvent(logger,'info','console.skills.managed',{botId:req.params.id,operation:String(object(body.request).operation)});return result;
  });
  app.get<{Params:{id:string}}>('/internal/workers/:id/napcat/events',async(req,reply)=>{await worker(req);gateway.openStream(req.params.id,req,reply);});
  app.get<{Params:{id:string;messageId:string}}>('/internal/workers/:id/napcat/forwards/:messageId',async(req)=>{

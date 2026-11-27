@@ -5,6 +5,7 @@ import type { NetworkProxyConfig } from './network.js';
 import type { MemoryProposal, MemoryHistorySearch, MemorySearch } from './memory-contract.js';
 import type { ChatRecallEvent, ContextCommit } from './chat-context-contract.js';
 import type { PiContextStart } from './pi-context.js';
+import type { SkillToolRequest } from './skill-contract.js';
 
 export interface PiConfig {
   home: string; workspace: string; model: string; baseUrl: string; apiKey?: string;
@@ -14,12 +15,15 @@ export interface PiConfig {
   persona: string; targetType: TargetType; webSearch?: WebSearchConfig;
   networkProxy?: NetworkProxyConfig;
   taskCreatorOnly?: boolean;
+  skillCreatorOnly?: boolean;
+  skillsDir?: string;
   keepRecentTokens?: number;
   summaryMaxTokens?: number;
 }
 export interface PiStart {
   type: 'start'; operation: 'run' | 'append' | 'compact' | 'scheduled' | 'memory'; config: PiConfig;
   taskManagement?: boolean; taskState?: boolean;
+  skillManagement?: boolean;
   recallEnabled?: boolean;
   memoryRead?: boolean; recalledMemory?: unknown;
   session: string | null; prompt: string; system: string;
@@ -32,6 +36,7 @@ export type PiParentMessage = PiStart | { type: 'abort' }
   | { type:'recall-result'; id:string; ok:boolean; result?:unknown; error?:ReplyOperationError }
   | { type:'recall-event'; event:ChatRecallEvent }
   | {type:'task-result'; id:string; ok:boolean; result?:unknown; error?:string}
+  | {type:'skill-result'; id:string; ok:boolean; result?:unknown; error?:string}
   | {type:'memory-result'; id:string; ok:boolean; result?:unknown; error?:string};
 export type PiChildMessage =
   | { type: 'process-sample'; sample: import('./activity-contract.js').ProcessSample }
@@ -43,6 +48,7 @@ export type PiChildMessage =
   | { type: 'recall'; id: string; request: unknown; toolCallId?: string }
   | { type: 'task-manage'; id: string; operationId: string; request: TaskToolRequest }
   | { type: 'task-state'; id: string; data: Record<string,unknown>; expectedVersion: number }
+  | { type: 'skill-manage'; id: string; operationId: string; request: SkillToolRequest }
   | { type: 'memory-query'; id: string; operation: 'search'; request: MemorySearch }
   | { type: 'memory-query'; id: string; operation: 'history'; request: MemoryHistorySearch }
   | { type: 'memory-stage'; id: string; changes: MemoryProposal[] }

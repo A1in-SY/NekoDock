@@ -15,6 +15,8 @@ import type { PiChildMessage, PiConfig, PiStart, PiParentMessage } from './pi-pr
 import type { ScheduledExecutionTools, ScheduledInput, TaskTools, TaskChatMessage } from './scheduled-contract.js';
 import { proxySecrets } from './network.js';
 import type { MemoryBatch, MemoryBatchTools, MemoryReadTools } from './memory-contract.js';
+import type { SkillToolRequest, SkillTools } from './skill-contract.js';
+import { readWorkspaceSkillDir } from './skill-package.js';
 import { memoryOrganizerInput, memoryOrganizerResult } from './pi-memory.js';
 import { recoverContextReceipts, type PiContextStart, type ContextImage } from './pi-context.js';
 import { workspacePath } from './pi-tools.js';
@@ -32,6 +34,8 @@ export interface PiRunnerOptions extends PiConfig {
   retainImages?: (messageIds: string[]) => () => void;
   memoryRead?: MemoryReadTools;
   recall?: (batch: PendingBatch) => Promise<unknown>;
+  skillTools?: SkillTools;
+  acquireSkills?: () => { dir?: string; release(): void };
   onCompacted?: (info: { session: string; entryId: string }) => void;
   /** Host-controlled snapshots for confirmed outgoing media. */
   mediaRoot?: string;
@@ -196,6 +200,10 @@ export class PiRunner implements AgentRunner {
       if(!request||!sources.has(request.sourceMessageId))throw new Error('Task operation requires a current reply-target message.');
       return tasks.manage(request,id);
     }}:undefined;
+    const scopedSkills=this.options.skillTools&&batch.replyAllowed?{manage:async(request:SkillToolRequest,id:string)=>{
+      if(!request||!sources.has(request.sourceMessageId))throw new Error('Skill operation requires a current reply-target message.');
+      return this.options.skillTools!.manage(request,id,signal);
+    }}:undefined;
     let recalled: unknown;
     if (batch.replyAllowed && this.options.recall) {
       try { recalled = await this.options.recall(batch); }
@@ -205,7 +213,7 @@ export class PiRunner implements AgentRunner {
     if (legacy) legacy.messages.push(...externalMessages!);
     preparation.end();
     await this.execute(batch.replyAllowed ? 'run' : 'append', session, legacy ? JSON.stringify(legacy) : prompt, attachments, onSession, signal,
-      batch.replyAllowed ? replies : undefined, observer,scoped,undefined,undefined,undefined,recalled,context);
+      batch.replyAllowed ? replies : undefined, observer,scoped,undefined,undefined,undefined,recalled,context,scopedSkills);
     return { messages: [] };
     } catch(error) {preparation.end(signal.aborted?'cancelled':'failed',error);throw error;}
     finally { releaseImages?.(); }
@@ -224,7 +232,7 @@ export class PiRunner implements AgentRunner {
   }
 
   private async execute(operation: PiStart['operation'], session: string | null, prompt: string, images: PiStart['images'], onSession: (id: string) => void,
-    signal: AbortSignal, replies?: ReplyTools, observer?: RunObserver,tasks?:TaskTools,state?:ScheduledExecutionTools,timeoutMs?:number,memoryTools?:MemoryBatchTools,recalled?:unknown,context?:PiContextStart): Promise<void> {
+    signal: AbortSignal, replies?: ReplyTools, observer?: RunObserver,tasks?:TaskTools,state?:ScheduledExecutionTools,timeoutMs?:number,memoryTools?:MemoryBatchTools,recalled?:unknown,context?:PiContextStart,scopedSkills?:SkillTools): Promise<void> {
     signal.throwIfAborted();
     if (operation !== 'append' && (!this.options.model.trim() || !this.options.baseUrl.trim())) {
       throw piFailure('PI_CONFIGURATION_REQUIRED', 'Configure both the model and provider base URL before generating or compacting.', []);
@@ -235,12 +243,19 @@ export class PiRunner implements AgentRunner {
     const log = (level: 'info' | 'warn' | 'error', event: string, fields = {}) => logEvent(this.options.logger, level, event,
       { run_id: runId, operation, ...fields });
     const { logger: _logger, timeoutMs: _timeout, imageMaxBytes: _bytes, imageTimeoutMs: _imageTimeout, imageFetch: _imageFetch, prepareImages: _prepareImages, retainImages: _retainImages,
-      memoryRead, recall: _recall, onCompacted, onActivity, mediaRoot: _mediaRoot, presentationSecrets=[], ...configured } = this.options;
-    const config = operation === 'memory' ? { ...configured, persona: '', supportsImages: false, allowCommands: false, allowFileWrites: false, webSearch: undefined } : configured;
+      memoryRead, recall: _recall, skillTools: _skillTools, acquireSkills, onCompacted, onActivity, mediaRoot: _mediaRoot, presentationSecrets=[], ...configured } = this.options;
+    const skillSnapshot = (operation === 'run' || operation === 'scheduled') ? acquireSkills?.() : undefined;
+    const { skillsDir: _unusedSkillsDir, ...baseConfigured } = configured;
+    const config = operation === 'memory'
+      ? { ...baseConfigured, persona: '', supportsImages: false, allowCommands: false, allowFileWrites: false, webSearch: undefined }
+      : operation === 'compact'
+        ? baseConfigured
+        : { ...baseConfigured, ...(skillSnapshot?.dir ? { skillsDir: skillSnapshot.dir } : {}) };
     const reads = operation === 'memory' ? memoryTools : operation === 'run' ? memoryRead : undefined;
     const system = operation === 'memory' ? await readFile(new URL('../../prompts/memory-consolidation.md', import.meta.url), 'utf8')
       : `${await readFile(BASE_INSTRUCTIONS_PATH, 'utf8')}\n\n${config.persona}`;
     log('info', 'agent.run.started', { resumed: session !== null, model: config.model, api: config.api });
+    try {
     await new Promise<void>((resolveRun, rejectRun) => {
       const child = fork(CHILD, [], { cwd: config.workspace, env: piEnvironment(), execArgv: [],
         detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
@@ -320,6 +335,21 @@ export class PiRunner implements AgentRunner {
               const detail=safeToolPayload(error instanceof Error?error.message:'Task operation unavailable.',[config.apiKey??'']) as string;
               post({type:'task-result',id:message.id,ok:false,error:detail.slice(0,300)});
             }
+          } else if (message.type === 'skill-manage') {
+            try {
+              if (failure || signal.aborted || !scopedSkills || operation !== 'run') throw new Error('Skill operation unavailable.');
+              let req = message.request;
+              if ((req.operation === 'create' || req.operation === 'update') && typeof req.sourceDir === 'string') {
+                const { sourceDir, ...rest } = req;
+                const files = await abortable(() => readWorkspaceSkillDir(config.workspace, sourceDir), operations.signal);
+                req = { ...rest, files } as SkillToolRequest;
+              }
+              const result = await abortable(() => scopedSkills.manage(req, `${runId}:${message.operationId}`, signal), operations.signal);
+              post({ type: 'skill-result', id: message.id, ok: true, result });
+            } catch (error) {
+              const detail = safeToolPayload(error instanceof Error ? error.message : 'Skill operation unavailable.', [config.apiKey ?? '']) as string;
+              post({ type: 'skill-result', id: message.id, ok: false, error: detail.slice(0, 300) });
+            }
           } else if (message.type === 'memory-query' || message.type === 'memory-stage') {
             try {
               if (failure || signal.aborted || ++memoryCalls > 32 || !reads) throw new Error('Memory operation unavailable.');
@@ -362,8 +392,14 @@ export class PiRunner implements AgentRunner {
             }
             if(message.event.type==='activity.updated'&&onActivity)try{onActivity(message.event);}catch{}
             else observer?.({ ...message.event,payload });
-            if (message.event.type.startsWith('tool.')) log('info', `agent.${message.event.type}`, {
-              tool: String(message.event.payload.tool ?? 'unknown'), item_ref: fingerprint(message.event.itemId ?? ''), status: String(message.event.payload.status ?? '') });
+            if (message.event.type.startsWith('tool.')) {
+              log('info', `agent.${message.event.type}`, {
+                tool: String(message.event.payload.tool ?? 'unknown'), item_ref: fingerprint(message.event.itemId ?? ''), status: String(message.event.payload.status ?? '') });
+              if (message.event.type === 'tool.completed' && message.event.payload.status === 'completed'
+                && typeof message.event.payload.skillName === 'string' && message.event.payload.skillFile === 'SKILL.md') {
+                log('info', 'agent.skill.loaded', { skill_name: message.event.payload.skillName });
+              }
+            }
           } else if (message.type === 'failure') {
             // Provider messages may contain URLs or echoed input. Persist only bounded, redacted diagnostics.
             const error = piFailure(message.code, message.message ?? '', [...proxySecrets(config.networkProxy),config.apiKey ?? '', config.webSearch && config.webSearch.provider !== 'none' ? config.webSearch.apiKey : '']);
@@ -391,9 +427,11 @@ export class PiRunner implements AgentRunner {
         });
       });
       post({ type: 'start', operation, config, session, prompt, system, images,taskManagement:!!tasks,taskState:!!state,
+        skillManagement: operation === 'run' && !!scopedSkills,
         recallEnabled:operation==='run'&&!!replies?.recall,
         memoryRead: !!reads, ...(recalled === undefined ? {} : { recalledMemory: recalled }), ...(context ? {context} : {}) } satisfies PiStart);
       if(operation==='run')this.recallListeners.add(recallListener);
     });
+    } finally { skillSnapshot?.release(); }
   }
 }

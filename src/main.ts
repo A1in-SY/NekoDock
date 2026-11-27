@@ -38,6 +38,8 @@ import { historySharedContents } from './history-content.js';
 import { ReplyDecisionCoordinator } from './reply-decision.js';
 import type { ChatRecallEvent } from './chat-context-contract.js';
 import { incomingRecall } from './incoming-recall.js';
+import { SkillSync } from './skill-sync.js';
+import type { SkillTools, WorkerSkillBundle, WorkerSkillManifest } from './skill-contract.js';
 
 const logger = createLogger();
 
@@ -127,6 +129,33 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   const napcat = identity ? new ConsoleTransport({identity,logger,reconnectMs:config.reconnectMs,actionTimeoutMs:config.actionTimeoutMs,onEvent,onRecall,
     onContentUpdate:(snapshot,attachments)=>incomingForwards!.receive(snapshot,attachments)})
     : new NapCatClient({url:config.wsUrl,token:config.token,target:config.target,logger,reconnectMs:config.reconnectMs,actionTimeoutMs:config.actionTimeoutMs,onEvent});
+  const skillSync = identity ? new SkillSync({
+    dataDir: config.dataDir,
+    fetchManifest: async reqSignal => await workerRequest(identity, 'skills', undefined, reqSignal) as WorkerSkillManifest,
+    fetchBundle: async reqSignal => await workerRequest(identity, 'skills/bundle', undefined, reqSignal) as WorkerSkillBundle,
+    reportApplied: (state, reqSignal) => workerRequest(identity, 'skills/applied', state, reqSignal),
+    logger,
+  }) : undefined;
+  const skillTools: SkillTools | undefined = identity && skillSync ? {
+    manage: async (request, operationId, reqSignal) => {
+      const actorId = store.senderForMessage(request.sourceMessageId);
+      if (!actorId) throw new Error('技能请求来源无效');
+      const combined = reqSignal ? AbortSignal.any([controller.signal, reqSignal]) : controller.signal;
+      const response = await workerRequest(identity, 'skills/manage', { operationId, request, actorId }, combined) as {
+        snapshot?: WorkerSkillBundle;
+        result?: unknown;
+      };
+      if (response?.snapshot) {
+        await skillSync.applyBundle(response.snapshot);
+        void workerRequest(identity, 'skills/applied', {
+          snapshotHash: response.snapshot.snapshotHash,
+          count: response.snapshot.skills.length,
+        }, AbortSignal.timeout(3000)).catch(() => {});
+        return response.result ?? response;
+      }
+      return response;
+    },
+  } : undefined;
   const agent = new PiRunner({
     home: config.agentHome, workspace: config.workspace,
     timeoutMs: config.agentTimeoutMs, logger, model: config.agentModel ?? '',
@@ -135,7 +164,9 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     contextWindow: config.agentContextWindow, compactLimit: config.agentCompactLimit,
     maxOutputTokens: config.agentMaxOutputTokens, supportsImages: config.agentSupportsImages,
     supportsReasoning: config.agentSupportsReasoning, allowCommands: config.allowCommands,
-    allowFileWrites: config.allowFileWrites, taskCreatorOnly: config.taskCreatorOnly, persona: config.persona,
+    allowFileWrites: config.allowFileWrites, taskCreatorOnly: config.taskCreatorOnly, skillCreatorOnly: config.skillCreatorOnly, persona: config.persona,
+    ...(skillSync ? { acquireSkills: () => skillSync.acquireSnapshot() } : {}),
+    ...(skillTools ? { skillTools } : {}),
     imageMaxBytes: config.imageMaxBytes, imageTimeoutMs: config.imageTimeoutMs,
     mediaRoot: join(config.dataDir, 'console-media'),
     imageFetch:imageNetwork.fetch,networkProxy:config.networkProxy,
@@ -260,6 +291,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     ttsMaxChars: config.tts.provider === 'none' ? undefined : config.tts.maxChars,
     scheduler,taskTools,
     beforeContext:async(batch,signal)=>{
+      if(skillSync&&!skillSync.state.snapshotHash)await skillSync.sync(signal);
       await incomingForwards?.beforeContext(batch,signal);
       await plugins?.beforeContext(batch,signal);
     },
@@ -281,6 +313,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   void imageRecovery.then(() => incomingImages.start());
   napcat.start();
   plugins?.start();
+  skillSync?.start();
   const done=processor.run(controller.signal);
   memory.start();
   const savedSession = store.getSessionId();
@@ -305,7 +338,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     probeNetwork:probeSignal=>probeNetwork(diagnostics,config.agentBaseUrl,AbortSignal.any([controller.signal,probeSignal])),
     stop:(beforeStoreClose)=>stopped??=(async()=>{
       clearInterval(scheduleTimer);clearInterval(embeddingTimer);controller.abort();await napcat.stop();
-      try{await done;}finally{try{await replyDecision?.close();await plugins?.close();await imageRecovery;await incomingImages.close();await memory.close();await memoryRecovery;await embeddings?.update(controller.signal).catch(()=>{});await scheduler?.close();scheduler?.flushEvents();await beforeStoreClose?.();scheduledStore?.close();embeddings?.close();memoryStore.close();store.close();}finally{signal.removeEventListener('abort',parentAbort);await Promise.all([imageNetwork.close(),speechNetwork.close(),diagnostics.close(),memoryNetwork.close(),decisionNetwork.close()]);}}
+      try{await done;}finally{try{await replyDecision?.close();await plugins?.close();await skillSync?.close();await imageRecovery;await incomingImages.close();await memory.close();await memoryRecovery;await embeddings?.update(controller.signal).catch(()=>{});await scheduler?.close();scheduler?.flushEvents();await beforeStoreClose?.();scheduledStore?.close();embeddings?.close();memoryStore.close();store.close();}finally{signal.removeEventListener('abort',parentAbort);await Promise.all([imageNetwork.close(),speechNetwork.close(),diagnostics.close(),memoryNetwork.close(),decisionNetwork.close()]);}}
     })(),
   };
 }

@@ -288,8 +288,10 @@ Worker 的入口 `dist/src/main.js` 同时保留受管协议和直接读取进�
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
 | `AGENT_PERSONA` | 空字符串 | 传给 Pi SDK 的人格正文；受管实例在控制台编辑，不挂载 `AGENTS.md` |
-| `AGENT_ALLOW_FILE_WRITES` | `true` | 是否注册工作目录内的 `write` / `edit` 工具；`read` 始终可用 |
+| `AGENT_ALLOW_FILE_WRITES` | `true` | 是否注册工作目录内的 `write` / `edit` 工具；`read` 始终可用（含已启用技能只读快照目录） |
 | `AGENT_ALLOW_COMMANDS` | `false` | 是否注册 Bash；以实际进程用户的系统权限执行，不限制在工作目录。仅为可信实例开启 |
+| `TASK_CREATOR_ONLY` | `true` | 开启后仅定时任务创建者可通过聊天修改／删除任务 |
+| `SKILL_CREATOR_ONLY` | `true` | 开启后仅实例技能创建者可通过聊天修改／启停／删除自己创建的技能 |
 
 直接运行时的 Bash 权限取决于宿主机用户；镜像中则为 `node` 用户。关闭文件写工具不能限制已开启的 Bash。
 

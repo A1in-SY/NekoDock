@@ -29,6 +29,7 @@ export interface Config {
   allowCommands: boolean;
   allowFileWrites: boolean;
   taskCreatorOnly: boolean;
+  skillCreatorOnly: boolean;
   persona: string;
   networkProxy: NetworkProxyConfig;
   webSearch: WebSearchConfig;
@@ -199,6 +200,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowCommands: boolean('AGENT_ALLOW_COMMANDS', legacySandbox === 'danger-full-access'),
     allowFileWrites: boolean('AGENT_ALLOW_FILE_WRITES', legacySandbox !== 'read-only'),
     taskCreatorOnly: boolean('TASK_CREATOR_ONLY', true),
+    skillCreatorOnly: boolean('SKILL_CREATOR_ONLY', true),
     persona: env.AGENT_PERSONA ?? '',
     networkProxy: loadNetworkProxyConfig(env),
     webSearch: loadWebSearchConfig(env),

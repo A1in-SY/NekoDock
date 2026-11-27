@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { access, mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { createAgentSession, createExtensionRuntime, createSyntheticSourceInfo, ModelRuntime, SessionManager, SettingsManager,
-  type AgentSession, type AgentSessionEvent, type Extension, type ResourceLoader, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { createAgentSession, createExtensionRuntime, createSyntheticSourceInfo, loadSkillsFromDir, ModelRuntime, SessionManager, SettingsManager,
+  type AgentSession, type AgentSessionEvent, type Extension, type LoadSkillsResult, type ResourceLoader, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
 import { InMemoryCredentialStore, InMemoryModelsStore, type AssistantMessage, type Usage } from '@earendil-works/pi-ai';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { createPiTools } from './pi-tools.js';
 import type { PiChildMessage, PiParentMessage, PiStart } from './pi-protocol.js';
+import type { SkillToolRequest } from './skill-contract.js';
 import { ThinkingObserver } from './pi-thinking.js';
 import { createNetworkClient } from './network.js';
 import { createMemoryTools, injectRecalledMemory } from './pi-memory.js';
@@ -46,7 +47,7 @@ process.on('message', (raw: PiParentMessage) => {
     else request?.reject(raw.error?new ReplyToolError(raw.error.code,raw.error.message,raw.error.messageIndex):new Error('Recall request unavailable.'));
   } else if(raw.type==='recall-event') {
     if(validChatRecallEvent(raw.event))pendingRecalls.set(raw.event.eventId,raw.event);
-  } else if(raw.type==='task-result'||raw.type==='memory-result') {
+  } else if(raw.type==='task-result'||raw.type==='skill-result'||raw.type==='memory-result') {
     const request=pendingTasks.get(raw.id);pendingTasks.delete(raw.id);
     if(raw.ok)request?.resolve(raw.result);else request?.reject(new Error(raw.error??'Task operation unavailable.'));
   } else if (raw.type === 'start' && !started) {
@@ -68,7 +69,8 @@ function finish(message: PiChildMessage): void {
 }
 
 function loader(system: string, failed: () => boolean,
-  compact: (event: SessionBeforeCompactEvent) => Promise<unknown>, context?: (event: unknown) => unknown): ResourceLoader {
+  compact: (event: SessionBeforeCompactEvent) => Promise<unknown>, context?: (event: unknown) => unknown,
+  skillsResult?: LoadSkillsResult): ResourceLoader {
   const handlers: Extension['handlers'] = new Map([['session_before_compact', [async (...args: unknown[]) => {
     const event = args[0] as SessionBeforeCompactEvent;
     return event.willRetry || event.reason === 'overflow' || failed() ? { cancel: true } : compact(event);
@@ -79,10 +81,27 @@ function loader(system: string, failed: () => boolean,
     handlers,
     tools: new Map(), messageRenderers: new Map(), commands: new Map(), flags: new Map(), shortcuts: new Map() };
   const extensions = { extensions: [guard], errors: [], runtime: createExtensionRuntime() };
-  return { getExtensions: () => extensions, getSkills: () => ({ skills: [], diagnostics: [] }),
+  const loadedSkills: LoadSkillsResult = skillsResult ?? { skills: [], diagnostics: [] };
+  return { getExtensions: () => extensions, getSkills: () => loadedSkills,
     getPrompts: () => ({ prompts: [], diagnostics: [] }), getThemes: () => ({ themes: [], diagnostics: [] }),
     getAgentsFiles: () => ({ agentsFiles: [] }), getSystemPrompt: () => system, getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [], extendResources: () => {}, reload: async () => {} };
+}
+
+function detectSkillRead(skillsDir: string | undefined, workspace: string, targetPath: unknown): { skillName: string; skillFile: string } | undefined {
+  if (!skillsDir || typeof targetPath !== 'string' || !targetPath.trim()) return undefined;
+  let rootReal: string;
+  try { rootReal = realpathSync(skillsDir); } catch { rootReal = resolve(skillsDir); }
+  const candidate = resolve(workspace, targetPath);
+  let actual = candidate;
+  try { actual = realpathSync(candidate); } catch {}
+  for (const base of [rootReal, resolve(skillsDir)]) {
+    const rel = relative(base, actual);
+    if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) continue;
+    const parts = rel.split(sep).filter(Boolean);
+    if (parts.length >= 2) return { skillName: parts[0]!, skillFile: parts.slice(1).join('/') };
+  }
+  return undefined;
 }
 
 /** Finish interrupted tool-call records without executing or querying the tools again. */
@@ -169,7 +188,7 @@ async function executeObserved(start: PiStart): Promise<void> {
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
   const model = runtime.getModel('bridge', config.model);
   if (!model) throw new Error('Configured model is unavailable.');
-  const taskRpc=(message:{type:'task-manage';request:import('./scheduled-contract.js').TaskToolRequest;operationId:string}|{type:'task-state';data:Record<string,unknown>;expectedVersion:number})=>{
+  const taskRpc=(message:{type:'task-manage';request:import('./scheduled-contract.js').TaskToolRequest;operationId:string}|{type:'task-state';data:Record<string,unknown>;expectedVersion:number}|{type:'skill-manage';request:SkillToolRequest;operationId:string})=>{
     if(cancelled)throw new Error('Task operation cancelled.');
     const id=randomUUID();return new Promise<unknown>((resolve,reject)=>{pendingTasks.set(id,{resolve,reject});send({...message,id});});
   };
@@ -210,8 +229,16 @@ async function executeObserved(start: PiStart): Promise<void> {
         if(Array.isArray(events))for(const event of events)if(validChatRecallEvent(event))pendingRecalls.set(event.eventId,event);
         return result;
       },
-    }:undefined);
+    }:undefined, start.skillManagement ? {
+      manage: (request, operationId) => taskRpc({ type: 'skill-manage', request, operationId }),
+    } : undefined);
   if (start.operation === 'run' && start.memoryRead) tools.push(...createMemoryTools(memoryReads));
+  const skillsLoaded: LoadSkillsResult = config.skillsDir && (start.operation === 'run' || start.operation === 'scheduled')
+    ? (() => {
+        const result = loadSkillsFromDir({ dir: config.skillsDir, source: 'path' });
+        return { skills: [...result.skills].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)), diagnostics: result.diagnostics };
+      })()
+    : { skills: [], diagnostics: [] };
   let sessionReported = false; let settled = false; let failure: string | undefined; let memoryCalls = 0; let modelFailure = false;
   const settings = SettingsManager.inMemory({
     retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0, maxRetryDelayMs: 0 } },
@@ -240,7 +267,7 @@ async function executeObserved(start: PiStart): Promise<void> {
       const recalled = start.recalledMemory === undefined ? messages : injectRecalledMemory(messages,
         start.prompt, start.recalledMemory, config, start.system, tools.map(tool => ({name:tool.name,description:tool.description,parameters:tool.parameters}))).messages;
       return { messages: modelContextMessages(recalled) };
-    } : undefined),
+    } : undefined, skillsLoaded),
     tools: start.operation === 'compact' ? [] : tools.map(tool => tool.name), customTools: tools.map(observeTool), noTools: 'builtin' });
   session = result.session; session.setAutoRetryEnabled(false);
   const streamFunction = session.agent.streamFunction;
@@ -291,6 +318,7 @@ async function executeObserved(start: PiStart): Promise<void> {
     if (path && existsSync(path) && !sessionReported) { sessionReported = true; send({ type: 'session', path }); }
   };
   const reportedCompactions = new Set<string>();
+  const activeSkillReads = new Map<string, { skillName: string; skillFile: string }>();
   const reportCompacted = (entryId: string) => {
     if (reportedCompactions.has(entryId) || (start.operation !== 'run' && start.operation !== 'compact')) return;
     const path = manager.getSessionFile();
@@ -313,6 +341,12 @@ async function executeObserved(start: PiStart): Promise<void> {
     }
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
       const complete = event.type === 'tool_execution_end';
+      let skillHit = activeSkillReads.get(event.toolCallId);
+      if (!complete && event.toolName === 'read') {
+        skillHit = detectSkillRead(config.skillsDir, config.workspace, (event.args as { path?: unknown } | undefined)?.path);
+        if (skillHit) activeSkillReads.set(event.toolCallId, skillHit);
+      }
+      if (complete) activeSkillReads.delete(event.toolCallId);
       if (start.operation === 'memory' && event.toolName === 'stage_memory_changes') {
         if (!complete) memoryStageAttempts++;
         if (complete && event.isError && memoryStageAttempts >= 3 && !memoryStageAccepted) memoryStageFailure ??= 'MEMORY_STAGE_ATTEMPTS_EXCEEDED';
@@ -322,6 +356,7 @@ async function executeObserved(start: PiStart): Promise<void> {
         payload: { tool: event.toolName, toolType: event.toolName === 'bash' ? 'command_execution' :
           ['web_search', 'web_fetch'].includes(event.toolName) ? 'web_search' : ['edit', 'write'].includes(event.toolName) ? 'file_change' : 'mcp_tool_call',
           status: complete ? event.isError ? 'failed' : 'completed' : 'in_progress',
+          ...(skillHit ? { skillName: skillHit.skillName, skillFile: skillHit.skillFile } : {}),
           ...(complete ? { result: event.result, durationMs: event.durationMs } : { arguments: event.args,
             ...(event.toolName === 'bash' ? { command: event.args.command } : {}) }) } } });
     }

@@ -5,7 +5,7 @@ export type RuntimeState = 'running' | 'stopped' | 'starting' | 'stopping' | 'er
 export interface BotSettings {
   wsUrl: string; napcatToken?: string; model: string; baseUrl: string; modelApiKey?: string;
   modelApi: 'openai-responses' | 'openai-completions'; maxOutputTokens: number; supportsImages: boolean; supportsReasoning: boolean;
-  allowCommands: boolean; allowFileWrites: boolean; taskCreatorOnly: boolean;
+  allowCommands: boolean; allowFileWrites: boolean; taskCreatorOnly: boolean; skillCreatorOnly: boolean;
   proxyEnabled: boolean; proxyUrl: string; proxyUsername?: string; proxyPassword?: string; proxyNoProxy: string; proxyForTools: boolean;
   reasoning: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   contextWindow: number; compactLimit: number; compactKeepRecentTokens: number; compactSummaryMaxTokens: number; persona: string;

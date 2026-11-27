@@ -8,7 +8,8 @@ export class ApiError extends Error {
 }
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body) headers.set("Content-Type", "application/json");
+  const isBinary = init.body instanceof Blob || init.body instanceof ArrayBuffer || ArrayBuffer.isView(init.body);
+  if (init.body && !isBinary && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   if (init.method && init.method !== "GET")
     headers.set("X-Console-Request", "1");
   const response = await fetch(path, {
@@ -31,6 +32,13 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 export function post<T>(path: string, body: unknown = {}) {
   return api<T>(path, { method: "POST", body: JSON.stringify(body) });
+}
+export function uploadZip<T>(path: string, file: File | Blob) {
+  return api<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/zip" },
+    body: file,
+  });
 }
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : "请求未完成，请重试。";

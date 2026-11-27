@@ -17,6 +17,7 @@ import { ConsoleMessageState } from './message-state.js';
 import type { ChatRecallEvent } from '../chat-context-contract.js';
 import { RunControls } from './run-controls.js';
 import { ModelPresets } from './model-presets.js';
+import { ConsoleSkills } from './skills.js';
 import { modelSettings } from '../model-preset-contract.js';
 
 export interface RuntimeRecord {
@@ -48,6 +49,7 @@ export class ConsoleDatabase {
   readonly messageState: ConsoleMessageState;
   readonly runControls: RunControls;
   readonly modelPresets: ModelPresets;
+  readonly skills: ConsoleSkills;
 
   constructor(path: string, keyPath: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -164,6 +166,7 @@ export class ConsoleDatabase {
       });
       this.plugins = new ConsolePlugins(this.db,{requireBot:id=>this.requireBot(id),encrypt:value=>this.encrypt(value),decrypt:value=>this.decrypt(value),transaction:fn=>this.transaction(fn),change:(id,type)=>this.change(id,type)});
       this.pluginAssets = new ConsolePluginAssets(this.db,value=>createHmac('sha256',this.key).update('plugin-media\n'+value).digest('hex'));
+      this.skills = new ConsoleSkills(this.db, {requireBot:id=>this.requireBot(id),listBots:()=>this.listBots(),encrypt:value=>this.encrypt(value),decrypt:value=>this.decrypt(value),transaction:fn=>this.transaction(fn),change:(id,type)=>this.change(id,type)});
     } catch (error) { this.db.close(); throw error; }
   }
 

@@ -14,6 +14,7 @@ import { deliveryLabels, runLabels } from "./tasks-state";
 import { IncomingImageAttachment, PluginMediaAttachment, SharedContents } from "./shared-content";
 import { ConversationImage } from "./image-preview";
 import { nativeIncomingImages } from "./shared-content-state";
+import { skillToolSummary } from "./skills-state";
 import type { TaskDeliveryStatus, TaskRunStatus } from "../../src/scheduled-contract";
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -420,7 +421,8 @@ function EventItem({ event, botId }: { event: ConsoleEvent; botId: string }) {
   }
   const tool = text(p.tool) || text(p.toolType) || "工具调用";
   const running = event.type === "tool.started";
-  const description = text(p.command) || text(p.server);
+  const skillLabel = skillToolSummary(tool, p);
+  const description = skillLabel || text(p.command) || text(p.server);
   const duration =
     typeof p.startedAt === "number"
       ? Math.max(0, event.time - p.startedAt)

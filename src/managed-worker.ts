@@ -93,6 +93,10 @@ export async function workerRequest(identity:ManagedIdentity,path:string,body?:u
       const result=await response.json().catch(()=>null) as {error?:unknown}|null;
       if(result?.error===denied)throw new Error(denied);
     }
+    if(path==='skills/manage'&&(response.status===400||response.status===409)) {
+      const result=await response.json().catch(()=>null) as {error?:unknown}|null;
+      if(typeof result?.error==='string'&&/^(?:技能|SKILL\.md|包含脚本|单个实例|全局技能库|当前实例|不能删除)/u.test(result.error)&&result.error.length<300)throw new Error(result.error);
+    }
     throw new Error(`Management request failed (${response.status}).`);
   }
   return response.json();

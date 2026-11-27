@@ -276,7 +276,7 @@ export function Configuration({
   );
   const toggle = (
     label: string,
-    key: "supportsImages" | "supportsReasoning" | "allowCommands" | "allowFileWrites" | "taskCreatorOnly" | "proxyEnabled" | "proxyForTools" | "memoryEnabled" | "memoryDailyEnabled" | "memoryAfterCompaction",
+    key: "supportsImages" | "supportsReasoning" | "allowCommands" | "allowFileWrites" | "taskCreatorOnly" | "skillCreatorOnly" | "proxyEnabled" | "proxyForTools" | "memoryEnabled" | "memoryDailyEnabled" | "memoryAfterCompaction",
     hint: string,
   ) => (
     <div className="switch-row" key={key}>
@@ -770,6 +770,7 @@ export function Configuration({
           {toggle("允许写入文件", "allowFileWrites", "允许模型通过文件工具修改当前实例的工作目录。")}
           {toggle("允许终端命令", "allowCommands", "允许以 node 用户权限运行容器内命令；命令可访问该用户有权限的文件。")}
           {toggle("仅定时任务创建者可编辑", "taskCreatorOnly", "开启后，仅创建者可通过聊天修改、暂停、恢复或删除任务；控制台管理不受影响。")}
+          {toggle("仅技能创建者可编辑", "skillCreatorOnly", "开启后，仅创建者可通过聊天修改、启停或删除自己创建的实例技能；控制台及全局技能不受聊天修改影响。")}
           <hr className="form-divider" />
           <div className="form-grid">
             {field(

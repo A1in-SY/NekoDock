@@ -10,6 +10,7 @@ import { ReplyToolError, replyMessagesSchema, validateRecallRequest, validateRep
 import type { ReplyToolReceipt } from './types.js';
 import type { PiConfig } from './pi-protocol.js';
 import type { TaskToolRequest } from './scheduled-contract.js';
+import type { SkillToolRequest } from './skill-contract.js';
 import { proxyEnvironment, type NetworkProxyConfig } from './network.js';
 import { REPLY_ACCEPTED_NOTICE } from './reply-receipt.js';
 import { observeChild } from './activity.js';
@@ -17,9 +18,9 @@ import { observeChild } from './activity.js';
 function within(root: string, path: string): boolean {
   const child = relative(root, path); return !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`);
 }
-export async function workspacePath(workspace: string, input: string, missing = false): Promise<string> {
-  const root = await realpath(workspace); const candidate = resolve(workspace, input);
-  if (!within(resolve(workspace), candidate) && !within(root, candidate)) throw new Error('File path is outside the workspace.');
+async function jailedPath(rootDir: string, candidateInput: string, missing = false): Promise<string> {
+  const root = await realpath(rootDir); const candidate = resolve(rootDir, candidateInput);
+  if (!within(resolve(rootDir), candidate) && !within(root, candidate)) throw new Error('File path is outside the workspace.');
   let ancestor = candidate;
   while (true) {
     try {
@@ -33,6 +34,29 @@ export async function workspacePath(workspace: string, input: string, missing = 
     }
   }
 }
+export async function workspacePath(workspace: string, input: string, missing = false): Promise<string> {
+  return jailedPath(workspace, input, missing);
+}
+export async function readablePath(workspace: string, input: string, readOnlyRoots: string[] = []): Promise<string> {
+  try {
+    return await jailedPath(workspace, input, false);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    if (message !== 'File path is outside the workspace.' && message !== 'File path resolves outside the workspace.') throw error;
+    const candidate = resolve(workspace, input);
+    for (const root of readOnlyRoots) {
+      if (!root) continue;
+      try {
+        const actualRoot = await realpath(root);
+        if (!within(resolve(root), candidate) && !within(actualRoot, candidate)) continue;
+        return await jailedPath(root, candidate, false);
+      } catch {
+        continue;
+      }
+    }
+    throw error;
+  }
+}
 
 /** Restrict file tools; terminal access deliberately has the Bot container's user permissions. */
 export function createPiTools(config: PiConfig, send: (request: unknown, signal?: AbortSignal, toolCallId?: string) => Promise<void | ReplyToolReceipt>, taskTools?: {
@@ -40,9 +64,17 @@ export function createPiTools(config: PiConfig, send: (request: unknown, signal?
   saveState?: (data:Record<string,unknown>,expectedVersion:number)=>Promise<unknown>;
 }, network?:{searchFetch?:typeof globalThis.fetch}, replies?: {
   recall: (request: {messageRef:string}, signal?: AbortSignal, toolCallId?: string) => Promise<unknown>;
+}, skillTools?: {
+  manage?: (request: SkillToolRequest, operationId: string) => Promise<unknown>;
 }): ToolDefinition<any, any>[] {
   const checked = (path: string, missing = false) => workspacePath(config.workspace, path, missing);
+  const readAllowed = (path: string) => readablePath(config.workspace, path, config.skillsDir ? [config.skillsDir] : []);
   const read = async (path: string) => {
+    const handle = await open(await readAllowed(path), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try { if (!(await handle.stat()).isFile()) throw new Error('Expected a regular file.'); return await handle.readFile(); }
+    finally { await handle.close(); }
+  };
+  const readWorkspaceOnly = async (path: string) => {
     const handle = await open(await checked(path), constants.O_RDONLY | constants.O_NOFOLLOW);
     try { if (!(await handle.stat()).isFile()) throw new Error('Expected a regular file.'); return await handle.readFile(); }
     finally { await handle.close(); }
@@ -55,11 +87,11 @@ export function createPiTools(config: PiConfig, send: (request: unknown, signal?
     finally { await handle.close(); }
   };
   const tools: ToolDefinition<any, any>[] = [createReadToolDefinition(config.workspace, { operations: {
-    readFile: read, access: async path => { await access(await checked(path), constants.R_OK); },
-    detectImageMimeType: async path => detectSupportedImageMimeTypeFromFile(await checked(path)),
+    readFile: read, access: async path => { await access(await readAllowed(path), constants.R_OK); },
+    detectImageMimeType: async path => detectSupportedImageMimeTypeFromFile(await readAllowed(path)),
   } })];
   if (config.allowFileWrites) tools.push(createEditToolDefinition(config.workspace, { operations: {
-    readFile: read, writeFile: write, access: async path => { await access(await checked(path), constants.R_OK | constants.W_OK); },
+    readFile: readWorkspaceOnly, writeFile: write, access: async path => { await access(await checked(path), constants.R_OK | constants.W_OK); },
   } }), createWriteToolDefinition(config.workspace, { operations: {
     writeFile: write, mkdir: async path => { await mkdir(await checked(path, true), { recursive: true }); },
   } }));
@@ -130,6 +162,64 @@ export function createPiTools(config: PiConfig, send: (request: unknown, signal?
     parameters:Type.Object({data:Type.Unsafe({type:'object',additionalProperties:true}),expectedVersion:Type.Integer({minimum:0})},{additionalProperties:false}),
     execute:async(_id,params)=>{const input=params as {data:Record<string,unknown>;expectedVersion:number};return textResult(await taskTools.saveState!(input.data,input.expectedVersion));},
   });
+  if(skillTools?.manage) {
+    const ownership = config.skillCreatorOnly !== false ? ' Only the creator may update or delete their instance skills; global skills are always read-only.' : ' Global skills are always read-only.';
+    const fileSchema = {type:'object',properties:{path:{type:'string'},content:{type:'string'},encoding:{type:'string',enum:['utf8','base64']}},required:['path','content'],additionalProperties:false};
+    const skillOps = [
+      {
+        operation: 'list' as const,
+        name: 'list_skills',
+        description: 'List active global skills (read-only) and instance skills (with id, revision, enabled, creatorId, files) for this instance. Use a current requesting human message as sourceMessageId. List before updating or deleting to obtain skillId and expectedRevision.',
+        parameters: Type.Unsafe({type:'object',properties:{sourceMessageId:{type:'string'}},required:['sourceMessageId'],additionalProperties:false}),
+      },
+      {
+        operation: 'create' as const,
+        name: 'create_skill',
+        description: 'Persist a new instance skill only when a current human explicitly requests it. Use a current requesting human message as sourceMessageId. Provide either sourceDir (a tested skill directory relative to workspace containing SKILL.md and optional scripts/references/assets) or inline skillMd/files. Skills with scripts require allowCommands enabled and must be tested in workspace before saving. Saved skills become immediately active on subsequent runs.' + ownership,
+        parameters: Type.Unsafe({type:'object',properties:{
+          sourceMessageId:{type:'string'},
+          sourceDir:{type:'string',description:'Relative directory inside workspace to package as this skill.'},
+          skillMd:{type:'string'},
+          files:{type:'array',items:fileSchema},
+          enabled:{type:'boolean'},
+        },required:['sourceMessageId'],additionalProperties:false}),
+      },
+      {
+        operation: 'update' as const,
+        name: 'update_skill',
+        description: 'Update an existing instance skill using skillId and expectedRevision from list_skills. Use a current requesting human message as sourceMessageId. Supply sourceDir or files to replace the whole bundle, or supply skillMd/upsertFiles/deleteFiles/enabled for incremental updates while keeping existing scripts.' + ownership,
+        parameters: Type.Unsafe({type:'object',properties:{
+          sourceMessageId:{type:'string'},
+          skillId:{type:'string'},
+          expectedRevision:{type:'integer',minimum:1},
+          sourceDir:{type:'string'},
+          skillMd:{type:'string'},
+          files:{type:'array',items:fileSchema},
+          upsertFiles:{type:'array',items:fileSchema},
+          deleteFiles:{type:'array',items:{type:'string'}},
+          enabled:{type:'boolean'},
+        },required:['sourceMessageId','skillId','expectedRevision'],additionalProperties:false}),
+      },
+      {
+        operation: 'delete' as const,
+        name: 'delete_skill',
+        description: 'Delete an instance skill using skillId and expectedRevision from list_skills. Use a current requesting human message as sourceMessageId.' + ownership,
+        parameters: Type.Unsafe({type:'object',properties:{
+          sourceMessageId:{type:'string'},
+          skillId:{type:'string'},
+          expectedRevision:{type:'integer',minimum:1},
+        },required:['sourceMessageId','skillId','expectedRevision'],additionalProperties:false}),
+      },
+    ];
+    for(const op of skillOps) tools.push({
+      name: op.name,
+      label: op.name,
+      executionMode: 'sequential',
+      description: op.description,
+      parameters: op.parameters,
+      execute: async(id, params) => textResult(await skillTools.manage!({...params as Record<string,unknown>, operation: op.operation} as unknown as SkillToolRequest, id)),
+    });
+  }
   return tools;
 }
 
