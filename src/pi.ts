@@ -1,3 +1,4 @@
+import {validateReactionRequest} from './reaction-contract.js';
 import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, stat, opendir } from 'node:fs/promises';
@@ -24,6 +25,8 @@ import type { ContextCommit, ChatContextMessage, ChatRecallEvent } from './chat-
 import { prepareModelImage } from './model-image.js';
 import { abortable } from './abortable.js';
 import type { ContextSnapshot, PromptPreview } from './context-inspector-contract.js';
+import { stickerDirectory } from './sticker-search.js';
+import { validateStickerCollection, type StickerCollectionRequest } from './sticker-tools.js';
 
 export interface PiRunnerOptions extends PiConfig {
   configRevision?: number;
@@ -42,6 +45,8 @@ export interface PiRunnerOptions extends PiConfig {
   recall?: (batch: PendingBatch) => Promise<unknown>;
   skillTools?: SkillTools;
   acquireSkills?: () => { dir?: string; release(): void };
+  getStickers?: () => import('./sticker-contract.js').StickerRecord[];
+  collectSticker?: (request: StickerCollectionRequest, operationId: string, signal: AbortSignal) => Promise<unknown>;
   onCompacted?: (info: { session: string; entryId: string }) => void;
   /** Host-controlled snapshots for confirmed outgoing media. */
   mediaRoot?: string;
@@ -223,10 +228,14 @@ export class PiRunner implements AgentRunner {
     if (legacy) legacy.messages.push(...externalMessages!);
     preparation.end();
     await this.execute(batch.replyAllowed ? 'run' : 'append', session, legacy ? JSON.stringify(legacy) : prompt, attachments, onSession, signal,
-      batch.replyAllowed ? replies : undefined, observer,scoped,undefined,undefined,undefined,recalled,context,scopedSkills,batch.runId,memoryInspection);
+      batch.replyAllowed ? replies : undefined, observer,scoped,undefined,undefined,undefined,recalled,context,scopedSkills,batch.runId,memoryInspection,false,sources);
     return { messages: [] };
     } catch(error) {preparation.end(signal.aborted?'cancelled':'failed',error);throw error;}
     finally { releaseImages?.(); }
+  }
+
+  async runReaction(message:import('./types.js').StoredMessage,signal:AbortSignal,replies:ReplyTools,observer?:RunObserver,runId?:string):Promise<void>{
+    await this.execute('run',null,JSON.stringify({messageId:message.messageId,senderName:message.senderName,text:message.text}),[],()=>{},signal,replies,observer,undefined,undefined,Math.min(this.options.timeoutMs,30000),undefined,undefined,undefined,undefined,runId,undefined,true);
   }
 
   async compact(session: string, signal: AbortSignal, observer?: RunObserver, runId?:string): Promise<void> {
@@ -251,7 +260,7 @@ export class PiRunner implements AgentRunner {
   }
 
   private async execute(operation: PiStart['operation'], session: string | null, prompt: string, images: PiStart['images'], onSession: (id: string) => void,
-    signal: AbortSignal, replies?: ReplyTools, observer?: RunObserver,tasks?:TaskTools,state?:ScheduledExecutionTools,timeoutMs?:number,memoryTools?:MemoryBatchTools,recalled?:unknown,context?:PiContextStart,scopedSkills?:SkillTools,inspectionRunId?:string,memoryInspection?:Record<string,unknown>): Promise<PromptPreview|undefined> {
+    signal: AbortSignal, replies?: ReplyTools, observer?: RunObserver,tasks?:TaskTools,state?:ScheduledExecutionTools,timeoutMs?:number,memoryTools?:MemoryBatchTools,recalled?:unknown,context?:PiContextStart,scopedSkills?:SkillTools,inspectionRunId?:string,memoryInspection?:Record<string,unknown>,reactionOnly=false,currentHumanSources?:ReadonlySet<string>): Promise<PromptPreview|undefined> {
     signal.throwIfAborted();
     if (operation !== 'append' && operation !== 'preview' && (!this.options.model.trim() || !this.options.baseUrl.trim())) {
       throw piFailure('PI_CONFIGURATION_REQUIRED', 'Configure both the model and provider base URL before generating or compacting.', []);
@@ -265,17 +274,20 @@ export class PiRunner implements AgentRunner {
       { run_id: runId, operation, ...fields });
     const { logger: _logger, timeoutMs: _timeout, imageMaxBytes: _bytes, imageTimeoutMs: _imageTimeout, imageFetch: _imageFetch, prepareImages: _prepareImages, retainImages: _retainImages,
       memoryRead, recall: _recall, recallInspection:_recallInspection, onContextSnapshot, inspectionRequestIndex, configRevision=0,
-      skillTools: _skillTools, acquireSkills, onCompacted, onActivity, mediaRoot: _mediaRoot, presentationSecrets=[], ...configured } = this.options;
+      skillTools: _skillTools, acquireSkills, getStickers, collectSticker, onCompacted, onActivity, mediaRoot: _mediaRoot, presentationSecrets=[], ...configured } = this.options;
     const skillSnapshot = (operation === 'run' || operation === 'scheduled' || operation === 'preview') ? acquireSkills?.() : undefined;
     const { skillsDir: _unusedSkillsDir, ...baseConfigured } = configured;
-    const config = operation === 'memory'
+    const config = reactionOnly ? {...baseConfigured,reasoning:'none',supportsImages:false,allowCommands:false,allowFileWrites:false,webSearch:undefined}
+      : operation === 'memory'
       ? { ...baseConfigured, persona: '', supportsImages: false, allowCommands: false, allowFileWrites: false, webSearch: undefined }
       : operation === 'compact'
         ? baseConfigured
-        : { ...baseConfigured, ...(skillSnapshot?.dir ? { skillsDir: skillSnapshot.dir } : {}) };
+        : { ...baseConfigured, ...(skillSnapshot?.dir ? { skillsDir: skillSnapshot.dir } : {}),
+          ...((operation === 'run' || operation === 'preview') && baseConfigured.stickerEnabled ? {stickers:getStickers?.() ?? []} : {stickerEnabled:false,stickerCollectEnabled:false,stickers:[]}) };
     const reads = operation === 'memory' ? memoryTools : operation === 'run' || operation === 'preview' ? memoryRead : undefined;
-    const system = operation === 'memory' ? await readFile(new URL('../../prompts/memory-consolidation.md', import.meta.url), 'utf8')
-      : `${await readFile(BASE_INSTRUCTIONS_PATH, 'utf8')}\n\n${config.persona}`;
+    const system = reactionOnly?'If a natural group reaction fits this message, call react_message exactly once with one emoji and action add. Otherwise end silently. Do not send chat text or perform other work.'
+      : operation === 'memory' ? await readFile(new URL('../../prompts/memory-consolidation.md', import.meta.url), 'utf8')
+      : `${await readFile(BASE_INSTRUCTIONS_PATH, 'utf8')}\n\n${config.persona}${(operation === 'run' || operation === 'preview') && config.stickerEnabled ? `\n\n${stickerDirectory(config.stickers ?? [])}` : ''}`;
     log('info', 'agent.run.started', { resumed: session !== null, model: config.model, api: config.api });
     let requestIndexOffset=this.inspectionIndices.get(observedRunId)??0;
     if(inspectionRequestIndex)try {
@@ -355,6 +367,10 @@ export class PiRunner implements AgentRunner {
               }
             }
             post({ type: 'send-result', id: message.id, accepted: allowed });
+          } else if(message.type==='reaction'){
+            if(failure||signal.aborted||operation!=='run'||config.targetType!=='group'||!config.reactionEnabled||!replies?.reactMessage){post({type:'reaction-result',id:message.id,ok:false,error:{code:'REACTION_UNAVAILABLE',message:'Reactions are unavailable for this execution.'}});return;}
+            try{const result=await replies.reactMessage(validateReactionRequest(message.request),{toolCallId:message.toolCallId});accepted++;post({type:'reaction-result',id:message.id,ok:true,result});}
+            catch(error){post({type:'reaction-result',id:message.id,ok:false,error:error instanceof ReplyToolError?operationError(error):{code:'REACTION_INVALID_REQUEST',message:(error as Error).message.slice(0,300)}});}
           } else if(message.type==='recall') {
             if(failure||signal.aborted||!replies?.recall||operation!=='run') {
               post({type:'recall-result',id:message.id,ok:false,error:{code:'RECALL_UNAVAILABLE',message:'Recall is unavailable for this execution.'}});return;
@@ -377,6 +393,17 @@ export class PiRunner implements AgentRunner {
             }catch(error){
               const detail=safeToolPayload(error instanceof Error?error.message:'Task operation unavailable.',[config.apiKey??'']) as string;
               post({type:'task-result',id:message.id,ok:false,error:detail.slice(0,300)});
+            }
+          } else if (message.type === 'sticker-collect') {
+            try {
+              if (failure || signal.aborted || operation !== 'run' || !config.stickerEnabled || !config.stickerCollectEnabled || !collectSticker) throw new Error('Sticker collection is unavailable.');
+              const request = validateStickerCollection(message.request);
+              if (!currentHumanSources?.has(request.sourceMessageId)) throw new Error('Sticker collection requires a current reply-target human message.');
+              const result = await abortable(() => collectSticker(request, `${runId}:${message.operationId}`, signal), operations.signal);
+              post({type:'sticker-result',id:message.id,ok:true,result});
+            } catch (error) {
+              const detail = safeToolPayload(error instanceof Error ? error.message : 'Sticker collection unavailable.', presentationSecrets) as string;
+              post({type:'sticker-result',id:message.id,ok:false,error:detail.slice(0,300)});
             }
           } else if (message.type === 'skill-manage') {
             try {
@@ -460,7 +487,7 @@ export class PiRunner implements AgentRunner {
         clearTimeout(timeout); clearTimeout(killTimer); signal.removeEventListener('abort', abort);
         void queue.then(() => {
           if (!failure && (!done || code !== 0)) failure = new Error('PI_PROCESS_FAILED');
-          if (!failure && (operation === 'run'||operation==='scheduled') && accepted === 0) failure = new Error('PI_NO_REPLY');
+          if (!failure && (operation === 'run'||operation==='scheduled') && accepted === 0&&!reactionOnly) failure = new Error('PI_NO_REPLY');
           if (!failure && operation === 'memory' && staged === 0) failure = new Error('PI_MEMORY_NOT_STAGED');
           for(const [itemId,payload] of activeThinking)observer?.({type:'thinking.updated',itemId,payload:{...payload,status:'failed'}});
           log(failure ? 'warn' : 'info', failure ? 'agent.run.failed' : 'agent.run.completed',
@@ -469,10 +496,12 @@ export class PiRunner implements AgentRunner {
           failure ? rejectRun(failure) : resolveRun();
         });
       });
-      post({ type: 'start', operation, config, session, prompt, system, images,taskManagement:!!tasks,taskState:!!state,
+      post({ type: 'start', operation, reactionOnly, config, session, prompt, system, images,taskManagement:!!tasks,taskState:!!state,
         inspection:{runId:observedRunId,configRevision,requestIndexOffset,
           secrets:[...presentationSecrets,config.apiKey??'',...proxySecrets(config.networkProxy)],...(memoryInspection?{memory:memoryInspection}:{})},
         skillManagement: (operation === 'run' || operation === 'preview') && !!scopedSkills,
+        stickerCollection: operation === 'run' && !!config.stickerEnabled && !!config.stickerCollectEnabled && !!collectSticker,
+        reactionEnabled:operation==='run'&&config.targetType==='group'&&!!config.reactionEnabled&&!!replies?.reactMessage,
         recallEnabled:(operation==='run'||operation==='preview')&&!!replies?.recall,
         memoryRead: !!reads, ...(recalled === undefined ? {} : { recalledMemory: recalled }), ...(context ? {context} : {}) } satisfies PiStart);
       if(operation==='run')this.recallListeners.add(recallListener);

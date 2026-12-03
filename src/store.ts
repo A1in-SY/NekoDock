@@ -1,9 +1,11 @@
+import { ReactionStore } from './reaction-store.js';
 import { mkdirSync } from 'node:fs';
 import { ConversationRecorder } from './conversation-recorder.js';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isMp3Snapshot } from './audio.js';
 import { isSegmentMessage } from './messages.js';
+import { isSticker, parseSegments } from './napcat.js';
 import type { BridgeCommand, CommandResult, IncomingMessage, OutputMessage, PendingBatch, PendingCommand, RecallToolReceipt, ReplyMessageReceipt, ReplyPart, ReplyRequestRecord, ReplyToolReceipt, StoredMessage, Target } from './types.js';
 import type { TaskChatMessage } from './scheduled-contract.js';
 import type { CachedIncomingImage } from './incoming-image-contract.js';
@@ -68,6 +70,7 @@ export class BridgeStore {
   recorder!: ConversationRecorder;
   private chats!: ChatStore;
   replyLedger!: ReplyLedger;
+  reactions!:ReactionStore;
 
   constructor(filePath: string, target: Target) {
     if (filePath !== ':memory:') mkdirSync(dirname(filePath), { recursive: true });
@@ -132,6 +135,7 @@ export class BridgeStore {
         this.initializeReplySchema();
         this.recorder = new ConversationRecorder(this.db,filePath===':memory:'?undefined:join(dirname(filePath),'console-media'));
         this.chats = new ChatStore(this.db);
+        this.reactions = new ReactionStore(this.db);
         this.replyLedger = new ReplyLedger(this.db);
         this.backfillChatMessages();
       });
@@ -162,6 +166,7 @@ export class BridgeStore {
         this.recorder.append('message.received', {
           messageId:message.messageId,senderId:message.senderId,senderName:message.senderName,text:message.text,
           time:message.time*1000,replyTo:message.replyTo,trigger:message.trigger,legacy:false,
+          hasSticker: hasIncomingSticker(message.rawJson),
           messageSeq:Number(this.db.prepare('SELECT seq FROM messages WHERE message_id=?').get(message.messageId)!.seq),
         },`incoming:${message.messageId}`,{time:message.time*1000,itemId:message.messageId});
         this.chats.incoming(toStoredMessage(this.db.prepare('SELECT * FROM messages WHERE message_id=?').get(message.messageId) as MessageRow),this.recorder.conversationId);
@@ -213,6 +218,11 @@ export class BridgeStore {
       &&candidate.conversationId===this.recorder.conversationId&&Number(row.message_seq)===candidate.seq
       &&candidate.seq>this.getCursor()&&!this.isBusy()
       &&!this.db.prepare('SELECT 1 FROM pending_batch WHERE through_seq>=?').get(candidate.seq);
+  }
+
+  isCurrentReactionDecision(candidate:ReplyDecisionCandidate,now:number):boolean{
+    const row=this.db.prepare('SELECT status,epoch,conversation_id,expires_at FROM reply_decisions WHERE message_id=?').get(candidate.messageId);
+    return !!row&&row.status==='declined'&&Number(row.epoch)===candidate.epoch&&candidate.epoch===this.decisionEpoch&&row.conversation_id===candidate.conversationId&&candidate.conversationId===this.recorder.conversationId&&Number(row.expires_at)>now&&candidate.seq>this.getCursor()&&!this.isBusy();
   }
 
   finishReplyDecision(candidate:ReplyDecisionCandidate,reason:string):void {
@@ -345,6 +355,7 @@ export class BridgeStore {
     if(source&&this.db.prepare("SELECT 1 FROM control_commands WHERE kind='new' AND done=0 AND through_seq<? LIMIT 1").get(Number(source.seq)))return null;
     return this.chats.forQQ(messageId)?.conversationId ?? null;
   }
+  applyReactionNotice(event:import('./reaction-contract.js').ReactionNotice):void{this.transaction(()=>{this.reactions.notice(event);const message=this.chats.forQQ(event.messageId);this.recorder.append('message.reactions.updated',{messageId:event.messageId,reactions:this.reactions.list(event.messageId)},undefined,{...(message?{conversationId:message.conversationId}:{})});});}
   chatMessageForQQ(messageId: string): ChatContextMessage | null { return this.chats.forQQ(messageId); }
   getChatMessage(chatMessageId: string): ChatContextMessage | null { return this.chats.get(chatMessageId); }
   applyRecall(event: ChatRecallEvent): boolean {
@@ -366,7 +377,7 @@ export class BridgeStore {
     });
   }
   prepareContext(batch: PendingBatch): ContextSubmission {
-    return this.transaction(()=>this.chats.prepare(batch.messages,this.recorder.conversationId,this.getSessionId()));
+    return this.transaction(()=>{const context=this.chats.prepare(batch.messages,this.recorder.conversationId,this.getSessionId());for(const message of [...context.messages,...context.references,...context.revisions.map(item=>item.message)])if(message.messageId){const reactions=this.reactions.list(message.messageId);if(reactions.length)message.reactions=reactions;}return context;});
   }
   pendingContextBatchIds(): string[] { return this.chats.pendingBatches(this.recorder.conversationId); }
   commitContext(receipt: ContextCommit): boolean { return this.transaction(()=>this.chats.commit(receipt)); }
@@ -759,14 +770,15 @@ export class BridgeStore {
       const source=this.db.prepare('SELECT message_index FROM reply_part_sources WHERE through_seq=? AND part_index=?').get(throughSeq,index);
       const durable=this.replyLedger.part(throughSeq,index);
       let mediaPath: string | undefined;
-      if (typeof part !== 'string' && (part.type === 'image' || part.type === 'voice') && part.file) {
-        try { mediaPath = this.recorder.mediaSnapshot(part.file, part.type); }
+      if (typeof part !== 'string' && (part.type === 'image' || part.type === 'voice' || part.type === 'sticker') && part.file) {
+        try { mediaPath = this.recorder.mediaSnapshot(part.file, part.type === 'sticker' ? 'image' : part.type); }
         catch { mediaSaved = false; }
       }
       this.recorder.append('delivery.acknowledged',{deliveryId:`${throughSeq}:${index}`,requestId:request?.requestId ?? `final:${throughSeq}`,
         partIndex:index,...(source?{logicalMessageIndex:Number(source.message_index)}:{}),...(durable?{messageRef:durable.messageRef}:{}),
-        ...(durable?.firstPart&&durable.replyTo?{replyTo:durable.replyTo}:{}),kind:typeof part==='string'?'text':part.type,normal:true,...(messageId?{messageId}:{}),...(mediaPath?{mediaPath}:{})},`ack:${throughSeq}:${index}`);
-      const text=typeof part==='string'?part:part.type==='voice'?part.text:part.type==='image'?'[image]':part.segments.map(segment=>segment.type==='text'?segment.text:`@${segment.userId}`).join('');
+        ...(durable?.firstPart&&durable.replyTo?{replyTo:durable.replyTo}:{}),kind:typeof part==='string'?'text':part.type,normal:true,...(messageId?{messageId}:{}),...(mediaPath?{mediaPath}:{}),
+        ...(typeof part!=='string'&&part.type==='sticker'?{stickerId:part.stickerId,name:part.name,description:part.description,tags:part.tags}:{})},`ack:${throughSeq}:${index}`);
+      const text=typeof part==='string'?part:part.type==='voice'?part.text:part.type==='image'?'[image]':part.type==='sticker'?`[表情包: ${part.name} — ${part.description}]`:part.segments.map(segment=>segment.type==='text'?segment.text:`@${segment.userId}`).join('');
       this.db.prepare('INSERT OR IGNORE INTO outgoing_history(id,time,text,message_id,conversation_id,task_id,context_consumed) VALUES(?,?,?,?,?,NULL,1)')
         .run(`chat:${throughSeq}:${index}`,Date.now(),text,messageId??null,this.recorder.conversationId);
       const assets:ChatAsset[]=chatAssets??(mediaPath&&typeof part!=='string'&&(part.type==='image'||part.type==='voice')?[{id:`chat-media:${throughSeq}:${index}`,type:part.type,path:mediaPath,status:'ready'}]:[]);
@@ -965,13 +977,26 @@ function isOutputMessage(message: unknown): message is OutputMessage {
   if (isSegmentMessage(message)) return true;
   if (!message || typeof message !== 'object' || Array.isArray(message)) return false;
   const value = message as Record<string, unknown>;
+  if (value.type === 'sticker') return Object.keys(value).length === 2 && typeof value.stickerId === 'string' && value.stickerId.trim().length > 0 && value.stickerId.length <= 256;
   if (value.type === 'text') return Object.keys(value).every(key=>['type','text','replyTo'].includes(key))&&typeof value.text === 'string' && value.text.trim().length > 0
     &&(value.replyTo===undefined||typeof value.replyTo==='string'&&value.replyTo.length>0&&value.replyTo.length<=200&&value.replyTo.trim()===value.replyTo);
   return Object.keys(value).length===2&&value.type === 'image' && typeof value.path === 'string' && value.path.trim().length > 0;
 }
 
+function hasIncomingSticker(rawJson: string): boolean {
+  try { return (parseSegments((JSON.parse(rawJson) as {message?:unknown}).message) ?? []).some(segment => ['image','mface'].includes(segment.type) && isSticker(segment)); }
+  catch { return false; }
+}
+
 function isInitialReplyPart(part: unknown): part is ReplyPart {
   if (typeof part === 'string' || isSegmentMessage(part)) return true;
+  if (part && typeof part === 'object' && !Array.isArray(part)) {
+    const sticker = part as Record<string, unknown>;
+    if (sticker.type === 'sticker') return Object.keys(sticker).every(key => ['type','stickerId','name','description','tags','summary','file'].includes(key))
+      && typeof sticker.stickerId === 'string' && !!sticker.stickerId && typeof sticker.name === 'string'
+      && typeof sticker.description === 'string' && Array.isArray(sticker.tags) && sticker.tags.every(tag => typeof tag === 'string')
+      && typeof sticker.summary === 'string' && sticker.summary.length <= 32 && typeof sticker.file === 'string' && sticker.file.startsWith('base64://');
+  }
   if (!part || typeof part !== 'object' || Array.isArray(part) || Object.keys(part).length !== 2) return false;
   const item = part as Record<string, unknown>;
   if (!Object.hasOwn(item, 'type')) return false;

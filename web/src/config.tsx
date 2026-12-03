@@ -23,6 +23,7 @@ type Section =
   | "persona"
   | "search"
   | "voice"
+  | "interactions"
   | "network"
   | "memory"
   | "advanced";
@@ -32,6 +33,7 @@ const sections: [Section, string, string][] = [
   ["persona", "document", "人格设定"],
   ["search", "globe", "网络搜索"],
   ["voice", "mic", "语音回复"],
+  ["interactions", "cat", "互动与表情"],
   ["network", "network", "网络代理"],
   ["memory", "database", "长期记忆"],
   ["advanced", "sliders", "高级设置"],
@@ -595,6 +597,28 @@ export function Configuration({
           )}
         </>
       );
+      break;
+    case "interactions":
+      body = <>
+        <h2>互动与表情</h2>
+        <p className="config-intro">用消息贴表情和表情包表达自然的情绪。</p>
+        {bot.targetType === 'group' && <>
+          <div className="switch-row"><div className="switch-copy"><strong>允许消息贴表情</strong><p>模型可对当前群聊的有效消息添加或取消自己的表情。</p></div><label className="toggle"><input aria-label="允许消息贴表情" type="checkbox" checked={draft.reactionEnabled} onChange={e => patch('reactionEnabled', e.target.checked)} /><span className="toggle-track" /></label></div>
+          {draft.reactionEnabled && <>
+            <div className="form-grid">{field('单轮贴表情上限', 'reactionMaxPerRun', '范围 1–10，默认 3。', 'number', false, { min: 1, max: 10 })}</div>
+            {draft.replyMode === 'jev' && <><div className="switch-row"><div className="switch-copy"><strong>启用 Jev 轻互动贴表情</strong><p>分值未达到回复阈值时，可只贴一个表情。</p></div><label className="toggle"><input aria-label="启用 Jev 轻互动贴表情" type="checkbox" checked={draft.reactionJevEnabled} onChange={e => patch('reactionJevEnabled', e.target.checked)} /><span className="toggle-track" /></label></div>
+              {draft.reactionJevEnabled && <div className="form-grid">{field('轻互动触发下限', 'reactionThreshold', `须小于主回复阈值 ${draft.replyJudgeThreshold}。`, 'number', false, { min: 0, max: Math.max(0, draft.replyJudgeThreshold - .001), step: .01 })}{field('轻互动冷却 · 秒', 'reactionCooldownSeconds', '默认 60 秒。', 'number', false, { min: 1 })}</div>}</>}
+          </>}
+        </>}
+        <div className="switch-row"><div className="switch-copy"><strong>启用自定义表情包</strong><p>模型可检索并发送已绑定的全局表情包和本实例专属表情包。</p></div><label className="toggle"><input aria-label="启用自定义表情包" type="checkbox" checked={draft.stickerEnabled} onChange={e => patch('stickerEnabled', e.target.checked)} /><span className="toggle-track" /></label></div>
+        {draft.stickerEnabled && <>
+          <div className="form-grid">{field('单轮最多发送表情包数', 'stickerMaxPerRun', '范围 1–5，默认 1。', 'number', false, { min: 1, max: 5 })}</div>
+          <div className="switch-row"><div className="switch-copy"><strong>允许在聊天中收藏表情包</strong><p>收到明确请求后，将引用的表情包收藏到本实例专属库。</p></div><label className="toggle"><input aria-label="允许在聊天中收藏表情包" type="checkbox" checked={draft.stickerCollectEnabled} onChange={e => patch('stickerCollectEnabled', e.target.checked)} /><span className="toggle-track" /></label></div>
+          {draft.stickerCollectEnabled && <div className="switch-row"><div className="switch-copy"><strong>仅创建者或管理员可管理</strong><p>限制聊天中编辑和管理实例表情包的权限。</p></div><label className="toggle"><input aria-label="仅创建者或管理员可管理" type="checkbox" checked={draft.stickerCreatorOnly} onChange={e => patch('stickerCreatorOnly', e.target.checked)} /><span className="toggle-track" /></label></div>}
+        </>}
+        <div className="switch-row"><div className="switch-copy"><strong>会话展示入站表情包预览</strong><p>在会话页查看群聊或私聊收到的表情包，并可一键收藏。</p></div><label className="toggle"><input aria-label="会话展示入站表情包预览" type="checkbox" checked={draft.stickerPreviewEnabled} onChange={e => patch('stickerPreviewEnabled', e.target.checked)} /><span className="toggle-track" /></label></div>
+        <a className="btn" href={`#bot/${encodeURIComponent(bot.id)}/stickers`}>管理实例表情包<Icon name="arrow" /></a>
+      </>;
       break;
     case "voice":
       body = (

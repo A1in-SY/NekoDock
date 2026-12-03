@@ -29,6 +29,8 @@ import type { ActivityOwner } from './activities.js';
 import { beginActivity, withActivityReporter } from '../activity.js';
 import { SKILL_LIMITS } from '../skill-contract.js';
 import { extractSkillZip } from '../skill-zip.js';
+import { registerStickerRoutes } from './sticker-routes.js';
+import { STICKER_LIMITS } from '../sticker-contract.js';
 import type { PromptPreviewResponse } from '../context-inspector-contract.js';
 
 export interface ConsoleOptions {
@@ -67,7 +69,7 @@ export async function createConsole(options:ConsoleOptions){
  const app=Fastify({logger:false,bodyLimit:4*1024*1024,requestTimeout:30000});
  await app.register(cookie);
  app.addContentTypeParser('application/octet-stream',(_req,payload,done)=>done(null,payload));
- app.addContentTypeParser('application/zip',{parseAs:'buffer',bodyLimit:SKILL_LIMITS.maxZipBytes},(_req,body,done)=>done(null,body));
+ app.addContentTypeParser('application/zip',{parseAs:'buffer',bodyLimit:STICKER_LIMITS.maxZipBytes},(_req,body,done)=>done(null,body));
  const streams=new Set<{response:ServerResponse;token:unknown}>();const timers:NodeJS.Timeout[]=[];
  let lastCursor=db.getEventCursor();let sampling=false;let lastGatewayState='';
  const networkCounters=new Map<string,ResourceCounters>();
@@ -112,7 +114,7 @@ export async function createConsole(options:ConsoleOptions){
  app.setErrorHandler((error,_req,reply)=>{
   // Validation errors are deliberately written by our validators; never serialize request bodies or credentials.
   const message=error instanceof Error?error.message:'';
-  const safe=/^(?:停止|该轮|更新实例|插件|内置插件|记忆|技能|SKILL\.md|包含脚本|单个实例|全局技能库|当前实例|不能删除|配置|实例|群聊|私聊|相同|同一|数据卷|管理员|密码|请求|会话|任务|时间|分页|模型|自定义|人格|未知配置|运行|Worker|生效|控制台|NapCat|连接|[a-zA-Z]+(?:[A-Z][a-z]+)* (?:必须|类型|内容|无效))/u.test(message)&&message.length<300;
+  const safe=/^(?:表情包|标签|描述|摘要|PNG|JPEG|GIF|WebP|此消息|只支持通过文件头校验|每个实例|每次导出|只有当前|聊天收藏|收藏|停止|该轮|更新实例|插件|内置插件|记忆|技能|SKILL\.md|包含脚本|单个实例|全局技能库|当前实例|不能删除|配置|实例|群聊|私聊|相同|同一|数据卷|管理员|密码|请求|会话|任务|时间|分页|模型|自定义|人格|未知配置|运行|Worker|生效|控制台|NapCat|连接|[a-zA-Z]+(?:[A-Z][a-z]+)* (?:必须|类型|内容|无效))/u.test(message)&&message.length<300;
   const status=message.includes('版本冲突')?409:(error as {statusCode?:number}).statusCode??400;
   reply.code(status>=400&&status<500?status:500).send({error:safe?message:'请求未完成，请检查配置或服务日志'});
  });
@@ -352,6 +354,7 @@ export async function createConsole(options:ConsoleOptions){
  async function worker(req:FastifyRequest<{Params:{id:string}}>){
   const value=req.headers.authorization;if(!value?.startsWith('Bearer ')||!db.verifyWorkerToken(req.params.id,value.slice(7)))throw Object.assign(new Error('Worker 身份验证失败'),{statusCode:401});
  }
+ registerStickerRoutes(app,{db,changes,worker,fetch:options.incomingImageFetch});
  app.post<{Params:{id:string}}>('/internal/workers/:id/context-snapshots',{bodyLimit:5*1024*1024},async(req)=>{
   await worker(req);return db.contextInspector.ingestContexts(req.params.id,object(req.body).snapshots);
  });

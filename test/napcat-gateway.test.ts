@@ -610,3 +610,40 @@ test('one maximum-size SSE event survives a slow reader without blocking another
   }
   assert.equal((delivered?.event as Record<string, unknown>).message_id, 'maximum-frame');
 });
+
+test('reaction gateway isolates group ownership and delivers each notice without message-id deduplication',async t=>{
+  const f=await fixture(t);f.db.updateBot(f.first.id,{config:{reactionEnabled:true}});
+  f.emit(message('1001','reaction-target'));f.emit(message('1002','foreign-target'));
+  await waitFor(()=>!!f.db.messageState.get(f.first.id,'reaction-target')?.registered&&!!f.db.messageState.get(f.second.id,'foreign-target')?.registered);
+  const react=(messageId:string,deliveryId:string,emojiId='128077',botId=f.first.id,set=true)=>f.gateway.send(botId,{kind:'reaction',messageId,emojiId,set,deliveryId,deadline:Date.now()+1500});
+  assert.deepEqual(await react('foreign-target','cross-reaction'),{ok:false,code:'QUOTE_TARGET_UNKNOWN',deliveryStatus:'failed'});
+  assert.deepEqual(await react('reaction-target','bad-reaction','999999'),{ok:false,code:'NAPCAT_INVALID_SEND_REQUEST',deliveryStatus:'failed'});
+  assert.deepEqual(await react('reaction-target','private-reaction','128077',f.privateBot.id),{ok:false,code:'NAPCAT_INVALID_SEND_REQUEST',deliveryStatus:'failed'});
+  const pending=react('reaction-target','successful-reaction');await waitFor(()=>f.requests.length===1);
+  assert.equal(f.requests[0]!.action,'set_msg_emoji_like');assert.deepEqual(f.requests[0]!.params,{message_id:'reaction-target',emoji_id:'128077',set:true});f.answer(f.requests[0]!,{data:{}});assert.deepEqual(await pending,{ok:true});
+  assert.deepEqual(await react('reaction-target','successful-reaction'),{ok:true});assert.equal(f.requests.length,1);
+  const remove=react('reaction-target','remove-reaction','128077',f.first.id,false);await waitFor(()=>f.requests.length===2);assert.equal((f.requests[1]!.params as {set:boolean}).set,false);f.answer(f.requests[1]!,{data:{}});await remove;
+  for(const [userId,subType,count,emojiId] of [['123','add',1,'128077'],['124','add',2,'128077'],['123','add',1,'128514'],['124','remove',1,'128077']])f.emit({post_type:'notice',notice_type:'group_msg_emoji_like',sub_type:subType,group_id:'1001',self_id:'999',user_id:userId,message_id:'reaction-target',time:1792727200,likes:[{emoji_id:emojiId,count}]});
+  await waitFor(()=>f.db.pendingNapcatEvents(f.first.id,100).filter(item=>(item.event as {notice_type?:string}).notice_type==='group_msg_emoji_like').length===4);
+  assert.equal(f.db.pendingNapcatEvents(f.second.id).filter(item=>(item.event as {notice_type?:string}).notice_type==='group_msg_emoji_like').length,0);
+  f.emit({post_type:'notice',notice_type:'group_recall',self_id:'999',group_id:'1001',user_id:'123',operator_id:'123',message_id:'reaction-target',time:1792727201});
+  await waitFor(()=>f.db.messageState.get(f.first.id,'reaction-target')?.recalled===1);
+  assert.deepEqual(await react('reaction-target','recalled-reaction'),{ok:false,code:'QUOTE_TARGET_RECALLED',deliveryStatus:'failed'});assert.equal(f.requests.length,2);
+});
+
+test('native sticker relay validates image content and shares model delivery ownership and recall',async t=>{
+  const f=await fixture(t),png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const metadata={messageRef:'sticker-reply:0',conversationId:'sticker-chat',origin:'model' as const,logicalMessageIndex:0,partIndex:0};
+  const request={kind:'sticker' as const,file:`base64://${png}`,summary:'[合成表情]',deliveryId:'native-sticker',deadline:Date.now()+1500,metadata};
+  assert.deepEqual(await f.gateway.send(f.first.id,request),{ok:false,code:'STICKER_DISABLED',deliveryStatus:'failed'});
+  f.db.updateBot(f.first.id,{config:{stickerEnabled:true}});
+  for(const [index,bytes] of [Buffer.from('<svg><script>bad()</script></svg>'),Buffer.alloc(5*1024*1024+1)].entries()){
+    assert.deepEqual(await f.gateway.send(f.first.id,{...request,deliveryId:`bad-sticker-${index}`,file:`base64://${bytes.toString('base64')}`}),{ok:false,code:'NAPCAT_INVALID_SEND_REQUEST',deliveryStatus:'failed'});
+  }
+  const sending=f.gateway.send(f.first.id,request);await waitFor(()=>f.requests.length===1);
+  assert.equal(f.requests[0]!.action,'send_group_msg');assert.deepEqual((f.requests[0]!.params as {message:unknown[]}).message,[{type:'image',data:{file:request.file,sub_type:1,summary:request.summary}}]);
+  f.answer(f.requests[0]!,{data:{message_id:'native-sticker-id'}});assert.deepEqual(await sending,{ok:true,messageId:'native-sticker-id'});
+  assert.equal(f.db.messageState.owned(f.first.id,metadata.messageRef)[0]!.message_id,'native-sticker-id');
+  const recalling=f.gateway.recall(f.first.id,{messageRef:metadata.messageRef,operationId:'recall-sticker',deadline:Date.now()+1500});await waitFor(()=>f.requests.length===2);
+  assert.equal(f.requests[1]!.action,'delete_msg');assert.deepEqual(f.requests[1]!.params,{message_id:'native-sticker-id'});f.answer(f.requests[1]!,{data:{}});assert.equal((await recalling).status,'recalled');
+});

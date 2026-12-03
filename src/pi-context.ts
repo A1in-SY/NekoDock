@@ -66,6 +66,7 @@ export function contextMessage(message: ChatContextMessage, historical = false):
     time: message.time, text: message.text, replyTo: message.replyTo,
     role: message.role, origin: message.origin,
     recalled:message.recalled??false,
+    ...(message.reactions?.length?{reactions:message.reactions}:{}),
     ...(message.recalledAt===undefined?{}:{recalledAt:message.recalledAt}),
     ...(message.sequence !== undefined ? { sequence: message.sequence } : {}),
     ...(message.assets?.length ? { assets: message.assets, images: message.assets.filter(asset => asset.type === 'image'&&asset.modelInput!==false).map(asset => ({

@@ -18,6 +18,11 @@ export interface PiConfig {
   taskCreatorOnly?: boolean;
   skillCreatorOnly?: boolean;
   skillsDir?: string;
+  stickerEnabled?: boolean;
+  stickerCollectEnabled?: boolean;
+  stickerCreatorOnly?: boolean;
+  stickers?: import('./sticker-contract.js').StickerRecord[];
+  reactionEnabled?:boolean;
   keepRecentTokens?: number;
   summaryMaxTokens?: number;
 }
@@ -26,7 +31,10 @@ export interface PiStart {
   inspection?: { runId: string; configRevision: number; requestIndexOffset: number; secrets: string[]; memory?: Record<string, unknown> };
   taskManagement?: boolean; taskState?: boolean;
   skillManagement?: boolean;
+  stickerCollection?: boolean;
   recallEnabled?: boolean;
+  reactionEnabled?:boolean;
+  reactionOnly?:boolean;
   memoryRead?: boolean; recalledMemory?: unknown;
   session: string | null; prompt: string; system: string;
   images: Array<{ type: 'image'; data: string; mimeType: string }>;
@@ -35,10 +43,12 @@ export interface PiStart {
 export type ReplyOperationError = { code:string; message:string; messageIndex?:number };
 export type PiParentMessage = PiStart | { type: 'abort' }
   | { type: 'send-result'; id: string; accepted: boolean; receipt?:ReplyToolReceipt; error?:ReplyOperationError }
+  | { type:'reaction-result';id:string;ok:boolean;result?:unknown;error?:ReplyOperationError }
   | { type:'recall-result'; id:string; ok:boolean; result?:unknown; error?:ReplyOperationError }
   | { type:'recall-event'; event:ChatRecallEvent }
   | {type:'task-result'; id:string; ok:boolean; result?:unknown; error?:string}
   | {type:'skill-result'; id:string; ok:boolean; result?:unknown; error?:string}
+  | {type:'sticker-result'; id:string; ok:boolean; result?:unknown; error?:string}
   | {type:'memory-result'; id:string; ok:boolean; result?:unknown; error?:string};
 export type PiChildMessage =
   | { type: 'context-snapshot'; snapshot: ContextSnapshot }
@@ -50,10 +60,12 @@ export type PiChildMessage =
   | { type: 'event'; event: RunObservation }
   | { type: 'context-committed'; receipt: ContextCommit }
   | { type: 'send'; id: string; request: unknown; toolCallId?: string }
+  | { type:'reaction';id:string;request:unknown;toolCallId?:string }
   | { type: 'recall'; id: string; request: unknown; toolCallId?: string }
   | { type: 'task-manage'; id: string; operationId: string; request: TaskToolRequest }
   | { type: 'task-state'; id: string; data: Record<string,unknown>; expectedVersion: number }
   | { type: 'skill-manage'; id: string; operationId: string; request: SkillToolRequest }
+  | { type: 'sticker-collect'; id: string; operationId: string; request: import('./sticker-tools.js').StickerCollectionRequest }
   | { type: 'memory-query'; id: string; operation: 'search'; request: MemorySearch }
   | { type: 'memory-query'; id: string; operation: 'history'; request: MemoryHistorySearch }
   | { type: 'memory-stage'; id: string; changes: MemoryProposal[] }

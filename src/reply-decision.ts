@@ -110,6 +110,7 @@ export class ReplyDecisionCoordinator {
 
   constructor(private readonly options:{store:BridgeStore;config:ReplyDecisionConfig;configRevision:string;logger:Logger;signal:AbortSignal;
     fetch:typeof globalThis.fetch;notify:()=>void;now?:()=>number;mergeMs?:number;
+    lightReaction?:{threshold:number;enqueue:(messageId:string)=>boolean};
     onInspection?:(snapshot:ReplyDecisionSnapshot)=>void;inspectionSecrets?:readonly string[]}) {
     options.store.initializeReplyDecisions();
     this.unsubscribe=options.store.onReplyDecisionInvalidated(reason=>this.cancel(reason));
@@ -208,6 +209,11 @@ export class ReplyDecisionCoordinator {
         actual_model:typeof response?.model==='string'?response.model.slice(0,200):undefined,duration_ms:this.now()-started,
         input_tokens:typeof usage?.input_tokens==='number'?usage.input_tokens:undefined,output_tokens:typeof usage?.output_tokens==='number'?usage.output_tokens:undefined});
       if(allowed.length)this.options.notify();
+      else if(this.options.lightReaction&&!store.isBusy()){
+        const light=this.options.lightReaction;
+        const chosen=candidates.map((candidate,index)=>({candidate,score:outcomes[index]!.score})).filter(item=>item.score>=light.threshold&&item.score<config.threshold&&store.isCurrentReactionDecision(item.candidate,this.now())).sort((a,b)=>b.score-a.score)[0];
+        if(chosen)light.enqueue(chosen.candidate.messageId);
+      }
       this.inspect(candidates,started,'completed',input,outcomes,accepted);
     } catch(error) {
       const reason=signal.aborted?(this.closed||request.signal.aborted?'cancelled':'timeout'):error instanceof DecisionError?error.code:'network_error';

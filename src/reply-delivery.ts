@@ -1,6 +1,8 @@
 import { logEvent } from './logging.js';
 import type { SpeechProvider } from './tts.js';
 import type { Logger, MessageSegment, MessageSender, OutgoingDeliveryMetadata, OutputMessage, ReplyPart, SegmentMessage } from './types.js';
+import { ReplyToolError } from './reply-contract.js';
+import type { StickerSync } from './sticker-sync.js';
 
 export function splitReply(text: string, maxChars: number): string[] {
   if (!Number.isSafeInteger(maxChars) || maxChars < 1) throw new Error('无效的回复分段长度');
@@ -44,6 +46,7 @@ export function splitMessage(segments: MessageSegment[], maxChars: number): Segm
 export interface ReplyDeliveryOptions {
   replyMaxChars:number; speech?:SpeechProvider|null; voiceReplyEnabled?:boolean; voiceReplyProbability?:number;
   sender:MessageSender; logger:Logger; random?:()=>number; ttsMaxChars?:number;
+  stickers?: StickerSync;
 }
 export function prepareReplyParts(messages:OutputMessage[],options:ReplyDeliveryOptions,throughSeq:number, messageIndices?:number[]):ReplyPart[] {
     const { replyMaxChars, speech, voiceReplyEnabled, sender, logger } = options;
@@ -52,6 +55,15 @@ export function prepareReplyParts(messages:OutputMessage[],options:ReplyDelivery
     for (const [messageIndex, message] of messages.entries()) {
       const start=replies.length;
       try {
+      if (message.type === 'sticker') {
+        if (!options.stickers || !sender.sendSticker) throw new ReplyToolError('STICKERS_DISABLED', 'Sticker sending is disabled for this execution.');
+        let resolved: ReturnType<StickerSync['resolve']>;
+        try { resolved = options.stickers.resolve(message.stickerId); }
+        catch (error) { throw new ReplyToolError('STICKER_UNAVAILABLE', error instanceof Error ? error.message : 'Sticker is unavailable.'); }
+        const { record, file } = resolved;
+        replies.push({ type: 'sticker', stickerId: record.stickerId, name: record.name, description: record.description, tags: record.tags, summary: record.summary, file });
+        continue;
+      }
       if (message.type === 'image') {
         replies.push({ type: 'image', file: message.path });
         continue;
@@ -82,6 +94,10 @@ export function prepareReplyParts(messages:OutputMessage[],options:ReplyDelivery
 export async function transmitReply(part:ReplyPart,sender:MessageSender,signal:AbortSignal,replyTo?:string,metadata?:OutgoingDeliveryMetadata) {
   if(typeof part==='string')return sender.sendText(part,signal,replyTo,metadata);
   if(part.type==='message')return sender.sendMessage(part.segments,signal,replyTo,metadata);
+  if(part.type==='sticker') {
+    if (!sender.sendSticker) throw new Error('Sticker sender unavailable');
+    return sender.sendSticker(part.file, part.summary, signal, metadata);
+  }
   if(part.type==='voice') {
     if(!sender.sendVoice||!part.file)throw new Error('Prepared voice sender unavailable');
     return sender.sendVoice(part.file,signal,metadata);

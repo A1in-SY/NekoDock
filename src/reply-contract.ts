@@ -11,6 +11,7 @@ export function replyMessagesSchema(targetType?: TargetType) {
     items: { anyOf: [
       { type: 'object', properties: { type: { type: 'string', enum: ['text'] }, text: { type: 'string', minLength: 1, maxLength: 20000 }, replyTo: replyTargetSchema }, required: ['type', 'text'], additionalProperties: false },
       { type: 'object', properties: { type: { type: 'string', enum: ['image'] }, path: { type: 'string', minLength: 1, maxLength: 4096 } }, required: ['type', 'path'], additionalProperties: false },
+      { type: 'object', properties: { type: { type: 'string', enum: ['sticker'] }, stickerId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['type', 'stickerId'], additionalProperties: false },
       ...(targetType === 'group' ? [{ type: 'object', properties: {
         type: { type: 'string', enum: ['message'] }, replyTo: replyTargetSchema, segments: { type: 'array', minItems: 1, maxItems: 100, items: { anyOf: [
           { type: 'object', properties: { type: { type: 'string', enum: ['text'] }, text: { type: 'string', minLength: 1, maxLength: 20000 } }, required: ['type', 'text'], additionalProperties: false },
@@ -50,6 +51,9 @@ export function validateReplyRequest(value: unknown, targetType?: TargetType): R
   const messages: OutputMessage[] = input.messages.map((value, messageIndex) => {
     const message = object(value);
     if (!message || !replyTarget(message.replyTo)) throw new ReplyToolError('REPLY_INVALID_REQUEST', 'Invalid reply message arguments.', messageIndex);
+    if (message.type === 'sticker' && Object.keys(message).length === 2 && typeof message.stickerId === 'string'
+      && message.stickerId.trim() === message.stickerId && message.stickerId.length > 0 && message.stickerId.length <= 256)
+      return { type: 'sticker', stickerId: message.stickerId };
     if (targetType === 'group' && isSegmentMessage(value) && value.segments.length <= 100
       && value.segments.every(segment => segment.type !== 'text' || segment.text.length <= 20000)) {
       return { type: 'message', segments: value.segments.map(segment => segment.type === 'text'

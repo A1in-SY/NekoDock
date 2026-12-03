@@ -68,6 +68,8 @@ export function conversationDisplay(view: ConversationView | null): ConsoleEvent
   const scheduled = new Map<string, number>();
   const contextSnapshots = new Map<string, number>();
   const imageUpdates = new Map<string, { seq: number; images: unknown[] }>();
+  const reactionUpdates = new Map<string, { seq: number; reactions: unknown[] }>();
+  const reactionActions = new Map<string, number>();
   const contentUpdates = new Map<string, { seq: number; contents: unknown[]; text?: string; revision?: number }>();
   const thinking = new Map<string, {
     index: number;
@@ -81,6 +83,18 @@ export function conversationDisplay(view: ConversationView | null): ConsoleEvent
       const index = contextSnapshots.get(key);
       if (index === undefined) { contextSnapshots.set(key, result.length); result.push(item); }
       else result[index] = item;
+      continue;
+    }
+    if (item.type === 'message.reactions.updated') {
+      if (typeof item.payload.messageId === 'string' && Array.isArray(item.payload.reactions))
+        reactionUpdates.set(item.payload.messageId, { seq: item.seq, reactions: item.payload.reactions });
+      continue;
+    }
+    if (item.type === 'reaction.updated') {
+      const key = [item.runId ?? item.payload.runId ?? '', item.payload.messageId, item.payload.emojiId, item.payload.action].join(':');
+      const index = reactionActions.get(key);
+      if (index === undefined) { reactionActions.set(key, result.length); result.push(item); }
+      else result[index] = { ...item, seq: result[index]!.seq };
       continue;
     }
     if (item.type === "message.content.updated") {
@@ -200,7 +214,42 @@ export function conversationDisplay(view: ConversationView | null): ConsoleEvent
       }
     }
   }
-  return messageStateDisplay(result,view?.items ?? []);
+  const withReactions = result.map(item => {
+    const p = item.payload;
+    const apply = (value: Record<string, unknown>, messageId: unknown) => {
+      const update = typeof messageId === 'string' ? reactionUpdates.get(messageId) : undefined;
+      const currentSeq = typeof value.reactionsUpdatedSeq === 'number' ? value.reactionsUpdatedSeq : 0;
+      return update && update.seq > currentSeq ? { ...value, reactions: update.reactions, reactionsUpdatedSeq: update.seq } : value;
+    };
+    if (item.type === 'reply.accepted' && Array.isArray(p.messages)) {
+      const deliveries = Array.isArray(p.deliveries) ? p.deliveries : [];
+      return { ...item, payload: { ...p, messages: p.messages.map((raw, index) => {
+        if (!raw || typeof raw !== 'object') return raw;
+        const attached = deliveries.filter(value => value && typeof value === 'object'
+          && ((value as Record<string, unknown>).logicalMessageIndex === index || p.messages instanceof Array && p.messages.length === 1));
+        const updates = attached.flatMap(value => {
+          const id = (value as Record<string, unknown>).messageId;
+          const update = typeof id === 'string' ? reactionUpdates.get(id) : undefined;
+          return update ? [update] : [];
+        });
+        if (!updates.length) return raw;
+        const latest = Math.max(...updates.map(update => update.seq));
+        const message = raw as Record<string, unknown>;
+        if (typeof message.reactionsUpdatedSeq === 'number' && message.reactionsUpdatedSeq >= latest) return raw;
+        const merged = new Map<string, Record<string, unknown>>();
+        for (const update of updates) for (const value of update.reactions) {
+          if (!value || typeof value !== 'object') continue;
+          const badge = value as Record<string, unknown>;
+          if (typeof badge.emojiId !== 'string' || typeof badge.count !== 'number') continue;
+          const old = merged.get(badge.emojiId);
+          merged.set(badge.emojiId, { ...badge, count: Number(old?.count ?? 0) + badge.count, selfReacted: old?.selfReacted === true || badge.selfReacted === true });
+        }
+        return { ...message, reactions: [...merged.values()], reactionsUpdatedSeq: latest };
+      }) } };
+    }
+    return { ...item, payload: apply(p, p.messageId ?? p.qqMessageId) };
+  });
+  return messageStateDisplay(withReactions,view?.items ?? []);
 }
 
 export interface ConversationActivity { kind: "run" | "compact"; startedAt: number | null; }

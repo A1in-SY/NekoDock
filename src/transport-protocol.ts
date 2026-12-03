@@ -8,6 +8,8 @@ export const NAPCAT_SSE_MAX_BYTES = NAPCAT_EVENT_MAX_BYTES + FORWARD_LIMITS.byte
 export const NAPCAT_MEDIA_MAX_BYTES = 16 * 1024 * 1024;
 
 export type NapcatOutgoingMessage =
+  | { kind:'reaction'; messageId:string; emojiId:string; set:boolean }
+  | { kind:'sticker'; file:string; summary:string }
   | { kind: 'text'; text: string; replyTo?: string }
   | { kind: 'image'; file: string }
   | { kind: 'video'; file: string }

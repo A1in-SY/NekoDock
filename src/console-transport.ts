@@ -77,6 +77,8 @@ export class ConsoleTransport implements MessageSender {
   sendText(text: string, signal: AbortSignal, replyTo?: string,metadata?:OutgoingDeliveryMetadata): Promise<SendReceipt> {
     return this.send({kind:'text',text,...(replyTo !== undefined ? {replyTo} : {}),...(metadata?{metadata}:{})}, signal);
   }
+  async reactMessage(messageId:string,emojiId:string,set:boolean,signal:AbortSignal,metadata?:OutgoingDeliveryMetadata):Promise<void>{await this.send({kind:'reaction',messageId,emojiId,set,...(metadata?{metadata}:{})},signal);}
+  sendSticker(file:string,summary:string,signal:AbortSignal,metadata?:OutgoingDeliveryMetadata):Promise<SendReceipt>{return this.send({kind:'sticker',file,summary,...(metadata?{metadata}:{})},signal);}
   sendImage(file: string, signal: AbortSignal,metadata?:OutgoingDeliveryMetadata): Promise<SendReceipt> { return this.send({kind:'image',file,...(metadata?{metadata}:{})}, signal); }
   sendVideo(file: string, signal: AbortSignal): Promise<SendReceipt> { return this.send({kind:'video',file}, signal); }
   sendVoice(file: string, signal: AbortSignal,metadata?:OutgoingDeliveryMetadata): Promise<SendReceipt> { return this.send({kind:'voice',file,...(metadata?{metadata}:{})}, signal); }

@@ -115,3 +115,29 @@ test('a paged logical reply includes deduplicated cancelled parts alongside reca
   assert.deepEqual((accepted.payload.messages as {deliverySummary:unknown}[])[0]!.deliverySummary,{totalParts:2,totalKnown:true,acknowledgedParts:1,recalledParts:1,cancelledParts:1});
   assert.equal(page.items.some(item=>item.type==='message.recalled'||item.type==='delivery.cancelled'),false);
 });
+
+test('older pages hydrate current inbound and multi-part outgoing reaction badges without replaying old updates',async t=>{
+  const f=await fixture(t),conversationId='chat-reaction-page',time=Date.now(),badge=(count:number,selfReacted=false)=>({emojiId:'128077',emoji:'👍',count,selfReacted});
+  f.db.ingestEvents(f.bot.id,[
+    {seq:1,type:'conversation.started',time,conversationId,payload:{}},
+    {seq:2,type:'message.received',time,conversationId,payload:{messageId:'human',text:'Synthetic'}},
+    {seq:3,type:'reply.accepted',time,conversationId,payload:{requestId:'request',partCounts:[2],messages:[{type:'text',text:'Synthetic reply'}]}},
+    {seq:4,type:'delivery.acknowledged',time,conversationId,payload:{requestId:'request',messageId:'own-1',logicalMessageIndex:0,partIndex:0}},
+    {seq:5,type:'delivery.acknowledged',time,conversationId,payload:{requestId:'request',messageId:'own-2',logicalMessageIndex:0,partIndex:1}},
+    {seq:6,type:'message.reactions.updated',time,conversationId,payload:{messageId:'human',reactions:[badge(1)]}},
+    {seq:7,type:'message.reactions.updated',time,conversationId,payload:{messageId:'own-1',reactions:[badge(2,true)]}},
+    {seq:8,type:'message.reactions.updated',time,conversationId,payload:{messageId:'own-2',reactions:[badge(3)]}},
+    {seq:9,type:'message.reactions.updated',time,conversationId,payload:{messageId:'human',reactions:[badge(4,true)]}},
+  ]);
+  const page=f.db.getConversation(f.bot.id,4,2)!;
+  const incoming=page.items.find(item=>item.type==='message.received')!;assert.deepEqual(incoming.payload.reactions,[badge(4,true)]);assert.equal(incoming.payload.reactionsUpdatedSeq,9);
+  const outgoing=page.items.find(item=>item.type==='reply.accepted')!;const messages=outgoing.payload.messages as Record<string,unknown>[];assert.deepEqual(messages[0]!.reactions,[badge(5,true)]);assert.equal(messages[0]!.reactionsUpdatedSeq,8);
+  assert.equal(page.items.some(item=>item.type==='message.reactions.updated'),false);
+});
+
+test('private instance management rejects reaction configuration instead of retaining an inactive switch',async t=>{
+  const f=await fixture(t);
+  assert.throws(()=>f.db.createBot({name:'Private',targetType:'private',targetId:'2001',connectionId:f.connection.id,config:{reactionEnabled:true}}),/私聊/);
+  const bot=f.db.createBot({name:'Private',targetType:'private',targetId:'2001',connectionId:f.connection.id,config:{}});
+  assert.throws(()=>f.db.updateBot(bot.id,{config:{reactionEnabled:true}}),/私聊/);assert.throws(()=>f.db.updateBot(bot.id,{config:{reactionJevEnabled:true}}),/私聊/);
+});

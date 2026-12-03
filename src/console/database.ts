@@ -18,6 +18,7 @@ import type { ChatRecallEvent } from '../chat-context-contract.js';
 import { RunControls } from './run-controls.js';
 import { ModelPresets } from './model-presets.js';
 import { ConsoleSkills } from './skills.js';
+import { ConsoleStickers } from './stickers.js';
 import { modelSettings } from '../model-preset-contract.js';
 import { ConsoleContextInspector } from './context-inspector.js';
 
@@ -51,6 +52,7 @@ export class ConsoleDatabase {
   readonly runControls: RunControls;
   readonly modelPresets: ModelPresets;
   readonly skills: ConsoleSkills;
+  readonly stickers: ConsoleStickers;
   readonly contextInspector: ConsoleContextInspector;
 
   constructor(path: string, keyPath: string) {
@@ -104,6 +106,7 @@ export class ConsoleDatabase {
         CREATE INDEX IF NOT EXISTS event_thinking ON event_projection(bot_id,conversation_id,run_id,item_id,worker_seq) WHERE type='thinking.updated';
         CREATE INDEX IF NOT EXISTS event_incoming_images ON event_projection(bot_id,conversation_id,json_extract(payload,'$.messageId'),worker_seq) WHERE type='message.images.updated';
         CREATE INDEX IF NOT EXISTS event_incoming_content ON event_projection(bot_id,conversation_id,json_extract(payload,'$.messageId'),worker_seq) WHERE type='message.content.updated';
+        CREATE INDEX IF NOT EXISTS event_message_reactions ON event_projection(bot_id,conversation_id,json_extract(payload,'$.messageId'),worker_seq) WHERE type='message.reactions.updated';
         CREATE INDEX IF NOT EXISTS event_message_recalled ON event_projection(bot_id,conversation_id,json_extract(payload,'$.messageId'),worker_seq) WHERE type='message.recalled';
         CREATE INDEX IF NOT EXISTS event_delivery_request ON event_projection(bot_id,conversation_id,json_extract(payload,'$.requestId'),worker_seq) WHERE type='delivery.acknowledged';
         CREATE INDEX IF NOT EXISTS event_cancelled_request ON event_projection(bot_id,conversation_id,json_extract(payload,'$.requestId'),worker_seq) WHERE type='delivery.cancelled';
@@ -169,6 +172,7 @@ export class ConsoleDatabase {
       this.plugins = new ConsolePlugins(this.db,{requireBot:id=>this.requireBot(id),encrypt:value=>this.encrypt(value),decrypt:value=>this.decrypt(value),transaction:fn=>this.transaction(fn),change:(id,type)=>this.change(id,type)});
       this.pluginAssets = new ConsolePluginAssets(this.db,value=>createHmac('sha256',this.key).update('plugin-media\n'+value).digest('hex'));
       this.skills = new ConsoleSkills(this.db, {requireBot:id=>this.requireBot(id),listBots:()=>this.listBots(),encrypt:value=>this.encrypt(value),decrypt:value=>this.decrypt(value),transaction:fn=>this.transaction(fn),change:(id,type)=>this.change(id,type)});
+      this.stickers = new ConsoleStickers(this.db, {requireBot:id=>this.requireBot(id),account:id=>this.getNapcatConnection(this.requireBot(id).connectionId)?.accountId??null,listBots:()=>this.listBots(),encrypt:value=>this.encrypt(value),decrypt:value=>this.decrypt(value),transaction:fn=>this.transaction(fn),change:(id,type)=>this.change(id,type),messageState:this.messageState});
       this.contextInspector = new ConsoleContextInspector(this.db, {
         requireBot: id => this.requireBot(id), transaction: fn => this.transaction(fn),
         secrets: id => {
@@ -282,6 +286,7 @@ export class ConsoleDatabase {
       this.db.prepare('INSERT INTO napcat_inbound_dedup(bot_id,dedup_key,created_at) VALUES (?,?,?)').run(botId, dedupKey, now);
       this.db.prepare('DELETE FROM napcat_inbound_dedup WHERE bot_id=? AND rowid NOT IN (SELECT rowid FROM napcat_inbound_dedup WHERE bot_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?)').run(botId, botId, NAPCAT_QUEUE_LIMITS.dedupMessages);
       this.images.register(botId, event, now);
+      this.stickers.registerIncoming(botId, event, now);
       this.forwards.register(botId, event, this.requireConnection(bot.connectionId).accountId ?? '', now);
       this.plugins.register(botId,event,now);
       return Number(result.lastInsertRowid);
@@ -420,6 +425,7 @@ export class ConsoleDatabase {
     const description = validDescription(input.description ?? '');
     validTarget(input.targetType, input.targetId);
     const config = validateSettings(input.config);
+    if(input.targetType==='private'&&(config.reactionEnabled||config.reactionJevEnabled))throw new Error('私聊实例不支持消息贴表情配置');
     const id = randomUUID();
     const volume = input.volume ?? `napcat-console-bot-${id}`;
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,200}$/u.test(volume)) throw new Error('数据卷名称无效');
@@ -446,6 +452,7 @@ export class ConsoleDatabase {
       if (input.config !== undefined && !record(input.config)) throw new Error('配置必须为对象');
       const config = preset ? validateSettings({...input.config as object, ...preset.config}, bot.config)
         : input.config === undefined ? bot.config : validateSettings(input.config, bot.config);
+      if(bot.targetType==='private'&&(config.reactionEnabled||config.reactionJevEnabled))throw new Error('私聊实例不支持消息贴表情配置');
       const sameModel = JSON.stringify(modelSettings(config)) === JSON.stringify(modelSettings(bot.config));
       const binding = preset?.binding ?? (input.modelPreset === null || !sameModel ? undefined : bot.modelPreset);
       let connectionId = bot.connectionId;
@@ -600,6 +607,8 @@ export class ConsoleDatabase {
       if(typeof messageId==='string'){
         const recall=this.db.prepare("SELECT payload FROM event_projection WHERE bot_id=? AND conversation_id=? AND type='message.recalled' AND json_extract(payload,'$.messageId')=? ORDER BY worker_seq DESC LIMIT 1").get(id,conversation.id,messageId) as {payload:string}|undefined;
         if(recall){const state=JSON.parse(recall.payload);item.payload={...item.payload,recalled:true,recalledAt:state.time??state.recalledAt};}
+        const reaction=this.db.prepare("SELECT worker_seq,payload FROM event_projection WHERE bot_id=? AND conversation_id=? AND type='message.reactions.updated' AND json_extract(payload,'$.messageId')=? ORDER BY worker_seq DESC LIMIT 1").get(id,conversation.id,messageId) as {worker_seq:number;payload:string}|undefined;
+        if(reaction)item.payload={...item.payload,reactions:JSON.parse(reaction.payload).reactions,reactionsUpdatedSeq:reaction.worker_seq};
       }
       if(typeof item.payload.replyTo==='string'){
         const preview=replyPreview(item.payload.replyTo);if(preview)item.payload={...item.payload,replyPreview:preview};
@@ -619,9 +628,14 @@ export class ConsoleDatabase {
         item.payload={...item.payload,messages:item.payload.messages.map((message,index)=>{
           if(!record(message))return message;
           const preview=typeof message.replyTo==='string'?replyPreview(message.replyTo):undefined;
+          const ids=typeof requestId==='string'?this.db.prepare("SELECT DISTINCT json_extract(payload,'$.messageId') message_id FROM event_projection WHERE bot_id=? AND conversation_id=? AND type='delivery.acknowledged' AND json_extract(payload,'$.requestId')=? AND COALESCE(json_extract(payload,'$.logicalMessageIndex'),0)=?").all(id,conversation.id,requestId,index) as Array<{message_id:string}>:[];
+          const states=ids.flatMap(source=>{const state=this.db.prepare("SELECT worker_seq,payload FROM event_projection WHERE bot_id=? AND conversation_id=? AND type='message.reactions.updated' AND json_extract(payload,'$.messageId')=? ORDER BY worker_seq DESC LIMIT 1").get(id,conversation.id,source.message_id) as {worker_seq:number;payload:string}|undefined;return state?[{seq:state.worker_seq,reactions:JSON.parse(state.payload).reactions as import('../reaction-contract.js').ReactionSummary[]}]:[];});
+          const merged=new Map<string,import('../reaction-contract.js').ReactionSummary>();
+          for(const state of states)for(const badge of state.reactions??[]){const old=merged.get(badge.emojiId);merged.set(badge.emojiId,{...badge,count:(old?.count??0)+badge.count,selfReacted:old?.selfReacted===true||badge.selfReacted});}
+          const reactionState=states.length?{reactions:[...merged.values()],reactionsUpdatedSeq:Math.max(...states.map(state=>state.seq))}:{};
           const count=counts.find(value=>value.logical_index===index),total=expected[index];
           const totalKnown=Number.isSafeInteger(total)&&Number(total)>0;
-          return {...message,...(preview?{replyPreview:preview}:{}),deliverySummary:{totalParts:totalKnown?total:null,totalKnown,acknowledgedParts:count?.acknowledged??0,recalledParts:count?.recalled??0,cancelledParts:cancellations.find(value=>value.logical_index===index)?.cancelled??0}};
+          return {...message,...reactionState,...(preview?{replyPreview:preview}:{}),deliverySummary:{totalParts:totalKnown?total:null,totalKnown,acknowledgedParts:count?.acknowledged??0,recalledParts:count?.recalled??0,cancelledParts:cancellations.find(value=>value.logical_index===index)?.cancelled??0}};
         })};
       }
       return item;

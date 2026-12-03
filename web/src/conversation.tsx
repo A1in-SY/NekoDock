@@ -13,6 +13,8 @@ import { compact, date, ErrorBox, fmt, Icon } from "./ui";
 import { deliveryLabels, runLabels } from "./tasks-state";
 import { IncomingImageAttachment, PluginMediaAttachment, SharedContents } from "./shared-content";
 import { ConversationImage } from "./image-preview";
+import { reactionBadges } from "./stickers-state";
+import { StickerEditor } from "./stickers";
 import { nativeIncomingImages } from "./shared-content-state";
 import { skillToolSummary } from "./skills-state";
 import { ContextHistoryButton, ContextInspectorButton, JevBadge } from "./context-inspector";
@@ -363,7 +365,7 @@ export function Conversation({ bot }: { bot: PublicBot }) {
             </div>
           ) : (
             display.map((item) => (
-              <EventItem key={item.type === "thinking.updated" ? "thinking:" + (item.runId ?? item.itemId ?? item.seq) : item.seq} event={item} botId={bot.id} decisions={decisionMap} />
+              <EventItem key={item.type === "thinking.updated" ? "thinking:" + (item.runId ?? item.itemId ?? item.seq) : item.seq} event={item} botId={bot.id} stickerPreview={bot.config.stickerPreviewEnabled} decisions={decisionMap} />
             ))
           )}
           {activity && <ActiveExecution kind={activity.kind} startedAt={activity.startedAt} />}
@@ -390,7 +392,7 @@ function ActiveExecution({ kind, startedAt }: { kind: "run" | "compact"; started
     {seconds !== null && <time>已用时 {seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : ""}{seconds % 60} 秒</time>}
   </summary></div>;
 }
-function EventItem({ event, botId, decisions }: { event: ConsoleEvent; botId: string; decisions?: Map<string, ReplyDecisionSnapshot> }) {
+function EventItem({ event, botId, decisions, stickerPreview = false }: { event: ConsoleEvent; botId: string; stickerPreview?: boolean; decisions?: Map<string, ReplyDecisionSnapshot> }) {
   const p = event.payload;
   const incomingImages = nativeIncomingImages(p.images, p.contents);
   if (event.type === 'context.snapshot') {
@@ -434,7 +436,9 @@ function EventItem({ event, botId, decisions }: { event: ConsoleEvent; botId: st
             {incomingImages.map((image, index) => <IncomingImageAttachment key={text(object(image).attachmentId) || index} image={image} botId={botId} />)}
           </div>}
           {Array.isArray(p.contents) && p.contents.length > 0 && <SharedContents contents={p.contents} botId={botId} images={p.images} />}
+          {p.hasSticker === true && <IncomingSticker botId={botId} messageId={text(p.messageId)} automatic={stickerPreview} />}
           </RecalledBody>
+          <ReactionBadges value={p.reactions} />
         </div>
       </article>
     );
@@ -446,6 +450,10 @@ function EventItem({ event, botId, decisions }: { event: ConsoleEvent; botId: st
         ? <PluginMediaAttachment key={value.id} asset={value} botId={botId} />
         : <span key={index}>{text(value.title)}</span>; })}
     </RecalledBody></div></article>;
+  if (event.type === 'reaction.updated') {
+    const labels: Record<string, string> = { started: '正在提交', sent: '已送达', failed: '失败', unconfirmed: '未确认', cancelled: '已取消' };
+    return <div className="conversation-tool reaction-status" role="status"><summary><span>{p.action === 'remove' ? '取消贴表情' : '贴表情'} {text(p.emoji) || text(p.emojiId)}</span><span>消息 {text(p.messageId)}</span><time>{labels[text(p.status)] || text(p.status)}</time></summary>{text(p.code) && <p>{text(p.code)}</p>}</div>;
+  }
   if(event.type==='run.cancelled')return <div className="conversation-tool" role="status"><summary><Icon name="square" /><span>已由管理员停止本轮回复</span><time>{date(event.time)}</time></summary></div>;
   if (event.type === "run.failed" || event.type === "compact.failed") {
     const detail = text(p.error) || (event.type === "compact.failed"
@@ -521,7 +529,7 @@ function AcceptedReply({
     Array.isArray(payload.deliveries) ? payload.deliveries : []
   ).map(object);
   let imageIndex = 0;
-  const images = deliveries.filter((d) => d.kind === "image");
+  const images = deliveries.filter((d) => d.kind === "image" || d.kind === "sticker");
   const unusedVoice = deliveries.filter(
     (d) => d.kind === "voice" && typeof d.logicalMessageIndex !== "number",
   );
@@ -533,8 +541,8 @@ function AcceptedReply({
           (d) => d.logicalMessageIndex === index,
         );
         const image =
-          message.type === "image"
-            ? attached.find((d) => d.kind === "image") || images[imageIndex++]
+          (message.type === "image" || message.type === "sticker")
+            ? attached.find((d) => d.kind === "image" || d.kind === "sticker") || images[imageIndex++]
             : undefined;
         const voices = attached.filter((d) => d.kind === "voice");
         return (
@@ -547,7 +555,7 @@ function AcceptedReply({
               <ReplyBody
                 message={
                   image
-                    ? { ...message, url: mediaUrl(botId, image.mediaPath) }
+                    ? { ...message, ...(message.type === 'sticker' ? { name: image.name, description: image.description, tags: image.tags } : {}), url: mediaUrl(botId, image.mediaPath) }
                     : value
                 }
                 botId={botId}
@@ -560,6 +568,7 @@ function AcceptedReply({
                 />
               ))}
               </RecalledBody>
+              <ReactionBadges value={message.reactions} />
             </div>
           </article>
         );
@@ -609,6 +618,11 @@ function ReplyBody({ message, botId }: { message: unknown; botId: string }) {
         })}
       </>
     );
+  if (m.type === 'sticker') {
+    const src = safeMedia(m.url) || safeMedia(m.mediaUrl);
+    const label = text(m.name) || text(m.stickerId) || '表情包';
+    return <div className="conversation-sticker">{src ? <ConversationImage src={src} alt={label} /> : <span>[表情包: {label}]</span>}<small title={text(m.description)}>{label}{Array.isArray(m.tags) && m.tags.length > 0 ? ` · ${m.tags.filter(tag => typeof tag === 'string').join(' / ')}` : ''}</small></div>;
+  }
   if (m.type === "image" || m.type === "voice") {
     const src =
       safeMedia(m.url) ||
@@ -639,4 +653,21 @@ function ReplyBody({ message, botId }: { message: unknown; botId: string }) {
     );
   }
   return null;
+}
+
+function ReactionBadges({ value }: { value: unknown }) {
+  const badges = reactionBadges(value);
+  return badges.length ? <div className="reaction-badges" aria-label="消息表情回应">{badges.map(badge => <span key={badge.emojiId} className={'reaction-badge' + (badge.selfReacted ? ' self-reacted' : '')} title={badge.selfReacted ? '包含机器人自己的表情' : '群聊表情回应'}>{badge.emoji} <span>{badge.count}</span></span>)}</div> : null;
+}
+
+function IncomingSticker({ botId, messageId, automatic }: { botId: string; messageId: string; automatic: boolean }) {
+  const base = `/api/bots/${encodeURIComponent(botId)}/stickers`;
+  const preview = `${base}/incoming/${encodeURIComponent(messageId)}/content`;
+  const [show, setShow] = useState(automatic), [failed, setFailed] = useState(false), [editing, setEditing] = useState(false);
+  const [scope, setScope] = useState<'instance' | 'global'>('instance'), [saved, setSaved] = useState(false);
+  return <div className="conversation-sticker">
+    {show && !failed ? <ConversationImage src={preview} alt="收到的表情包" onError={() => setFailed(true)} /> : <span>{failed ? '表情包预览不可用' : '[收到表情包]'}</span>}
+    <div className="conversation-sticker-actions">{!show && <button className="btn" onClick={() => setShow(true)}>预览表情包</button>}<button className="btn" disabled={failed || saved} onClick={() => setEditing(true)}>{saved ? '已收藏' : '收藏到表情包库'}</button><select aria-label="收藏到哪个图库" value={scope} disabled={saved} onChange={e => setScope(e.target.value as 'instance' | 'global')}><option value="instance">本实例专属</option><option value="global">全局库</option></select></div>
+    {editing && <StickerEditor title="收藏入站表情包" initial={{ name: '', description: '', tags: [], group: '', summary: '[动画表情]', enabled: true }} preview={preview} base={base} targetMessageId={messageId} onClose={() => setEditing(false)} onSave={async draft => { await api(`${base}/collect`, { method: 'POST', body: JSON.stringify({ ...draft, targetScope: scope, targetMessageId: messageId }) }); setSaved(true); setEditing(false); }} />}
+  </div>;
 }

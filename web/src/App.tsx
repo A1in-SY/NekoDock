@@ -22,6 +22,7 @@ import { Tasks } from "./tasks";
 import { Memory } from "./memory";
 import { PluginCatalog, InstancePlugins } from "./plugins";
 import { GlobalSkills, InstanceSkills } from "./skills";
+import { GlobalStickers, InstanceStickers } from "./stickers";
 const Monitor = lazy(() =>
   import("./monitor").then((module) => ({ default: module.Monitor })),
 );
@@ -47,15 +48,15 @@ class MonitorBoundary extends Component<
 }
 
 type Route = {
-  page: "overview" | "model-presets" | "connections" | "plugins" | "skills" | "monitor" | "logs" | "bot";
+  page: "overview" | "model-presets" | "connections" | "plugins" | "skills" | "stickers" | "monitor" | "logs" | "bot";
   id?: string;
-  tab: "chat" | "config" | "logs" | "tasks" | "memory" | "plugins" | "skills";
+  tab: "chat" | "config" | "logs" | "tasks" | "memory" | "plugins" | "skills" | "stickers";
 };
 function route(): Route {
   const p = location.hash.slice(1).split("/");
   return {
     page:
-      p[0] === "model-presets" ? "model-presets" : p[0] === "plugins" ? "plugins" : p[0] === "skills" ? "skills" : p[0] === "connections"
+      p[0] === "model-presets" ? "model-presets" : p[0] === "plugins" ? "plugins" : p[0] === "skills" ? "skills" : p[0] === "stickers" ? "stickers" : p[0] === "connections"
         ? "connections"
         : p[0] === "monitor"
           ? "monitor"
@@ -65,7 +66,7 @@ function route(): Route {
               ? "bot"
               : "overview",
     id: p[1],
-    tab: p[2] === "config" ? "config" : p[2] === "logs" ? "logs" : p[2] === "tasks" ? "tasks" : p[2] === "memory" ? "memory" : p[2] === "plugins" ? "plugins" : p[2] === "skills" ? "skills" : "chat",
+    tab: p[2] === "config" ? "config" : p[2] === "logs" ? "logs" : p[2] === "tasks" ? "tasks" : p[2] === "memory" ? "memory" : p[2] === "plugins" ? "plugins" : p[2] === "skills" ? "skills" : p[2] === "stickers" ? "stickers" : "chat",
   };
 }
 const botUrl = (bot: PublicBot, tab = "chat") =>
@@ -273,6 +274,7 @@ export function App() {
           <a className={"nav-item " + (current.page === "model-presets" ? "active" : "")} href="#model-presets" title="模型预设"><Icon name="sliders" /><span className="nav-label">模型预设</span></a>
           <a className={"nav-item " + (current.page === "plugins" ? "active" : "")} href="#plugins" title="插件"><Icon name="spark" /><span className="nav-label">插件</span></a>
           <a className={"nav-item " + (current.page === "skills" ? "active" : "")} href="#skills" title="技能"><Icon name="tool" /><span className="nav-label">技能</span></a>
+          <a className={"nav-item " + (current.page === "stickers" ? "active" : "")} href="#stickers" title="表情包"><Icon name="cat" /><span className="nav-label">表情包</span></a>
           <a
             className={
               "nav-item " + (current.page === "monitor" ? "active" : "")
@@ -516,6 +518,7 @@ export function App() {
           {current.page === "model-presets" && <ModelPresets />}
           {current.page === "plugins" && <PluginCatalog />}
           {current.page === "skills" && <GlobalSkills notify={notify} />}
+          {current.page === "stickers" && <GlobalStickers notify={notify} />}
           {current.page === "monitor" && (
             <MonitorBoundary>
               <Suspense fallback={<Empty title="正在加载监控…" />}>
@@ -594,6 +597,7 @@ export function App() {
                       ["memory", "database", "记忆"],
                       ["plugins", "spark", "插件"],
                       ["skills", "tool", "技能"],
+                      ["stickers", "cat", "表情包"],
                       ["logs", "document", "日志"],
                     ] as const
                   ).map(([tab, icon, label]) => (
@@ -632,6 +636,8 @@ export function App() {
                   <InstancePlugins key={bot.id} bot={bot} notify={notify} />
                 ) : current.tab === "skills" ? (
                   <InstanceSkills key={bot.id} bot={bot} notify={notify} />
+                ) : current.tab === "stickers" ? (
+                  <InstanceStickers key={bot.id} bot={bot} notify={notify} />
                 ) : current.tab === "memory" ? (
                   <Memory key={bot.id} bot={bot} notify={notify} />
                 ) : current.tab === "tasks" ? (

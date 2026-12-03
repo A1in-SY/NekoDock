@@ -1,3 +1,4 @@
+import {parseReactionNotice} from './reaction-contract.js';
 import { mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -42,6 +43,8 @@ import { SkillSync } from './skill-sync.js';
 import type { SkillTools, WorkerSkillBundle, WorkerSkillManifest } from './skill-contract.js';
 import { ContextInspectorUpload } from './context-inspector-upload.js';
 import type { PromptPreview } from './context-inspector-contract.js';
+import { StickerSync } from './sticker-sync.js';
+import type { WorkerStickerManifest } from './sticker-contract.js';
 
 const logger = createLogger();
 
@@ -108,6 +111,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   };
   const onEvent = (event:unknown, attachments?: IncomingImageDescriptor[], dispatch?: PluginDispatch, forwards?:ForwardSnapshot) => {
       try {
+        const reaction=parseReactionNotice(event,config.target);if(reaction){store.applyReactionNotice(reaction);return;}
         if(!identity) {
           const recall=incomingRecall(event,config.target,id=>store.chatMessageForQQ(id)!==null);
           if(recall){onRecall(recall);return;}
@@ -139,6 +143,12 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     reportApplied: (state, reqSignal) => workerRequest(identity, 'skills/applied', state, reqSignal),
     logger,
   }) : undefined;
+  const stickerSync = identity && config.stickers.enabled ? new StickerSync({
+    dataDir: config.dataDir, logger,
+    fetchManifest: async reqSignal => await workerRequest(identity, 'stickers', undefined, reqSignal) as WorkerStickerManifest,
+    fetchBlob: async (sha256, reqSignal) => await workerRequest(identity, `stickers/blobs/${sha256}`, undefined, reqSignal) as {content:string},
+    reportApplied: (state, reqSignal) => workerRequest(identity, 'stickers/applied', state, reqSignal),
+  }) : undefined;
   const skillTools: SkillTools | undefined = identity && skillSync ? {
     manage: async (request, operationId, reqSignal) => {
       const actorId = store.senderForMessage(request.sourceMessageId);
@@ -169,6 +179,17 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     contextWindow: config.agentContextWindow, compactLimit: config.agentCompactLimit,
     maxOutputTokens: config.agentMaxOutputTokens, supportsImages: config.agentSupportsImages,
     supportsReasoning: config.agentSupportsReasoning, allowCommands: config.allowCommands,
+    reactionEnabled:config.reactions.enabled,
+    stickerEnabled: !!stickerSync, stickerCollectEnabled: config.stickers.collectEnabled,
+    stickerCreatorOnly: config.stickers.creatorOnly,
+    ...(stickerSync ? {getStickers: () => stickerSync.stickers} : {}),
+    ...(identity && stickerSync && config.stickers.collectEnabled ? {collectSticker: async (request: import('./sticker-tools.js').StickerCollectionRequest, operationId: string, reqSignal: AbortSignal) => {
+      const actorId = store.senderForMessage(request.sourceMessageId);
+      if (!actorId) throw new Error('Sticker collection source is not a recorded human request.');
+      const result = await workerRequest(identity, 'stickers/collect', {operationId, request, actorId}, reqSignal);
+      await stickerSync.sync(reqSignal);
+      return result;
+    }} : {}),
     allowFileWrites: config.allowFileWrites, taskCreatorOnly: config.taskCreatorOnly, skillCreatorOnly: config.skillCreatorOnly, persona: config.persona,
     ...(skillSync ? { acquireSkills: () => skillSync.acquireSnapshot() } : {}),
     ...(skillTools ? { skillTools } : {}),
@@ -289,6 +310,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     replyDecision=new ReplyDecisionCoordinator({store,config:config.replyDecision,
       configRevision:createHash('sha256').update(JSON.stringify(config.replyDecision)).digest('hex'),
       logger,signal:controller.signal,fetch:decisionNetwork.fetch,notify:()=>processor.notify(),
+      ...(config.reactions.enabled&&config.reactions.jevEnabled?{lightReaction:{threshold:config.reactions.threshold,enqueue:(messageId:string)=>processor.queueLightReaction(messageId)}}:{}),
       ...(inspection?{onInspection:snapshot=>inspection.decision(snapshot),inspectionSecrets:secrets}:{})});
   }
   processor = new Processor({
@@ -299,8 +321,11 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     voiceReplyProbability: config.voiceReplyProbability,
     ttsMaxChars: config.tts.provider === 'none' ? undefined : config.tts.maxChars,
     scheduler,taskTools,
+    reactions:config.reactions,
+    ...(stickerSync ? {stickers:stickerSync,stickerMaxPerRun:config.stickers.maxPerRun} : {}),
     beforeContext:async(batch,signal)=>{
       if(skillSync&&!skillSync.state.snapshotHash)await skillSync.sync(signal);
+      await stickerSync?.sync(signal);
       await incomingForwards?.beforeContext(batch,signal);
       await plugins?.beforeContext(batch,signal);
     },
@@ -323,16 +348,18 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   napcat.start();
   plugins?.start();
   skillSync?.start();
+  stickerSync?.start();
   let previewCache:PromptPreview|undefined,previewFlight:Promise<void>|undefined,previewReportedAt=0;
+  const previewSnapshotHash=()=>stickerSync?createHash('sha256').update(JSON.stringify([skillSync?.state.snapshotHash??'empty',stickerSync.state.snapshotHash])).digest('hex'):skillSync?.state.snapshotHash??'empty';
   const refreshPreview=()=>{
-    if(!inspection||controller.signal.aborted||previewFlight||skillSync&&!skillSync.state.snapshotHash)return;
-    const hash=skillSync?.state.snapshotHash??'empty';
+    if(!inspection||controller.signal.aborted||previewFlight||skillSync&&!skillSync.state.snapshotHash||stickerSync&&!stickerSync.state.snapshotHash)return;
+    const hash=previewSnapshotHash();
     previewFlight=(async()=>{
       try {
         if(!previewCache||previewCache.currentSnapshotHash!==hash) {
           const preview=await agent.previewPrompt({taskManagement:!!identity,recallEnabled:true});
           if(controller.signal.aborted)return;
-          if((skillSync?.state.snapshotHash??'empty')!==hash)return;
+          if(previewSnapshotHash()!==hash)return;
           previewCache={...preview,currentSnapshotHash:hash};previewReportedAt=0;
         }
         if(previewCache&&Date.now()-previewReportedAt>=30_000) { inspection.preview(previewCache);previewReportedAt=Date.now(); }
@@ -364,6 +391,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     cancelRun:runId=>processor.cancelRun(runId),
     probeNetwork:probeSignal=>probeNetwork(diagnostics,config.agentBaseUrl,AbortSignal.any([controller.signal,probeSignal])),
     stop:(beforeStoreClose)=>stopped??=(async()=>{
+      await stickerSync?.close();
       clearInterval(scheduleTimer);clearInterval(embeddingTimer);clearInterval(previewTimer);controller.abort();await napcat.stop();
       try{await done;}finally{try{await replyDecision?.close();await plugins?.close();await previewFlight;await inspection?.close();await skillSync?.close();await imageRecovery;await incomingImages.close();await memory.close();await memoryRecovery;await embeddings?.update(controller.signal).catch(()=>{});await scheduler?.close();scheduler?.flushEvents();await beforeStoreClose?.();scheduledStore?.close();embeddings?.close();memoryStore.close();store.close();}finally{signal.removeEventListener('abort',parentAbort);await Promise.all([imageNetwork.close(),speechNetwork.close(),diagnostics.close(),memoryNetwork.close(),decisionNetwork.close()]);}}
     })(),

@@ -29,9 +29,10 @@ export interface StoredMessage extends IncomingMessage { seq: number }
 
 export type MessageSegment = { type: 'text'; text: string } | { type: 'at'; userId: string };
 export interface SegmentMessage { type: 'message'; segments: MessageSegment[]; replyTo?: string }
-export type OutputMessage = { type: 'text'; text: string; replyTo?: string } | { type: 'image'; path: string } | SegmentMessage;
+export type OutputMessage = { type: 'text'; text: string; replyTo?: string } | { type: 'image'; path: string } | { type: 'sticker'; stickerId: string } | SegmentMessage;
+export interface StickerReply { type: 'sticker'; stickerId: string; name: string; description: string; tags: string[]; summary: string; file: string }
 export interface VoiceReply { type: 'voice'; text: string; file?: string }
-export type ReplyPart = string | { type: 'image'; file: string } | SegmentMessage | VoiceReply;
+export type ReplyPart = string | { type: 'image'; file: string } | SegmentMessage | VoiceReply | StickerReply;
 
 export interface PendingBatch {
   /** Observation identity supplied by the execution owner. */
@@ -71,6 +72,7 @@ export interface RecallToolReceipt extends Omit<RecallResult, 'status'> {
   status: RecallResult['status'] | 'cancelled'; cancelledParts?: number;
 }
 export interface ReplyTools {
+  reactMessage?(request: import('./reaction-contract.js').ReactionRequest, metadata?: {toolCallId?:string}):Promise<import('./reaction-contract.js').ReactionResult>;
   send(request: ReplyToolRequest, metadata?: { toolCallId?: string }): Promise<ReplyToolReceipt>;
   recall?(request: { messageRef: string }, metadata?: { toolCallId?: string; operationId?: string }): Promise<RecallToolReceipt>;
 }
@@ -93,6 +95,7 @@ export type RunObserver = (event:RunObservation)=>void;
 export interface SendReceipt { messageId?:string; }
 export interface AgentResult { messages: OutputMessage[] }
 export interface AgentRunner {
+  runReaction?(message:StoredMessage,signal:AbortSignal,replies:ReplyTools,observer?:RunObserver,runId?:string):Promise<void>;
   supportsContextCommits?: boolean;
   recoverContext?(sessionId: string | null, onCommit: (receipt: ContextCommit) => void, stagedBatchIds?: string[]): Promise<void>;
   run(batch: PendingBatch, sessionId: string | null, onSession: (id: string) => void, signal: AbortSignal, replies?: ReplyTools, observer?:RunObserver, tasks?:TaskTools, externalMessages?:TaskChatMessage[]): Promise<AgentResult>;
@@ -102,9 +105,11 @@ export interface AgentRunner {
 export interface MessageSender {
   sendText(text: string, signal: AbortSignal, replyTo?: string, metadata?: OutgoingDeliveryMetadata): Promise<void | SendReceipt>;
   sendImage(file: string, signal: AbortSignal, metadata?: OutgoingDeliveryMetadata): Promise<void | SendReceipt>;
+  sendSticker?(file: string, summary: string, signal: AbortSignal, metadata?: OutgoingDeliveryMetadata): Promise<void | SendReceipt>;
   sendMessage(segments: MessageSegment[], signal: AbortSignal, replyTo?: string, metadata?: OutgoingDeliveryMetadata): Promise<void | SendReceipt>;
   sendVoice?(file: string, signal: AbortSignal, metadata?: OutgoingDeliveryMetadata): Promise<void | SendReceipt>;
   sendVideo?(file: string, signal: AbortSignal): Promise<void | SendReceipt>;
+  reactMessage?(messageId:string,emojiId:string,set:boolean,signal:AbortSignal,metadata?:OutgoingDeliveryMetadata):Promise<void>;
   validateReplyTargets?(ids: string[], signal: AbortSignal): Promise<void>;
   recallMessage?(messageRef: string, operationId: string, signal: AbortSignal): Promise<RecallResult>;
 }

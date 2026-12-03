@@ -50,6 +50,8 @@ export function defaultSettings(): BotSettings {
     replyJudgeBaseUrl: 'https://api.typesafe.ai/v1', replyJudgeModel: 'jev-latest', replyJudgeThreshold: 0.7, replyJudgeTimeout: 3, replyJudgeInstructions: '',
     proxyEnabled: false, proxyUrl: '', proxyNoProxy: DEFAULT_NO_PROXY, proxyForTools: true,
     searchProvider: 'none', searchBaseUrl: 'https://api.tavily.com', searchDepth: 'basic', searchResults: 8, searchTimeout: 30, deepseekSearchBaseUrl: 'https://api.deepseek.com',
+    reactionEnabled: false, reactionMaxPerRun: 3, reactionJevEnabled: false, reactionThreshold: 0.45, reactionCooldownSeconds: 60,
+    stickerEnabled: false, stickerMaxPerRun: 1, stickerCollectEnabled: false, stickerCreatorOnly: true, stickerPreviewEnabled: false,
     voiceEnabled: false, voiceProbability: 20, ttsProvider: 'none',
     ttsBaseUrl: 'https://api.xiaomimimo.com/v1', ttsModel: 'mimo-v2.5-tts', ttsVoice: 'mimo_default', ttsStyle: '',
     edgeVoice: 'zh-CN-XiaoxiaoNeural', edgeRate: '+0%', edgePitch: '+0Hz', edgeVolume: '+0%',
@@ -108,6 +110,11 @@ export function validateSettings(input: unknown, existing?: BotSettings): BotSet
   if (config.replyJudgeThreshold < 0 || config.replyJudgeThreshold > 1) throw new Error('replyJudgeThreshold 必须为 0 至 1');
   positiveUnit(config.replyJudgeTimeout, 'replyJudgeTimeout', 1000);
   if (config.replyJudgeTimeout > 60) throw new Error('replyJudgeTimeout 不能超过 60 秒');
+  for (const key of ['reactionEnabled','reactionJevEnabled','stickerEnabled','stickerCollectEnabled','stickerCreatorOnly','stickerPreviewEnabled'] as const) if(typeof config[key]!=='boolean')throw new Error(`${key} 类型无效`);
+  if(!Number.isInteger(config.reactionMaxPerRun)||config.reactionMaxPerRun<1||config.reactionMaxPerRun>10)throw new Error('单轮贴表情上限必须为 1 至 10');
+  if(!Number.isInteger(config.stickerMaxPerRun)||config.stickerMaxPerRun<1||config.stickerMaxPerRun>5)throw new Error('单轮表情包上限必须为 1 至 5');
+  if(!Number.isFinite(config.reactionThreshold)||config.reactionThreshold<0||config.reactionThreshold>1||config.reactionJevEnabled&&config.reactionThreshold>=config.replyJudgeThreshold)throw new Error('轻互动下限必须小于主回复阈值且介于 0 至 1');
+  positiveUnit(config.reactionCooldownSeconds,'reactionCooldownSeconds',1000);
   probability(config.replyProbability, 'replyProbability');
   probability(config.voiceProbability, 'voiceProbability');
   for (const key of ['modelTimeout', 'actionTimeout', 'retrySeconds', 'reconnectSeconds', 'imageTimeout', 'imageMaxMiB'] as const) positiveUnit(config[key], key, key.endsWith('MiB') ? MiB : 1000);
@@ -147,6 +154,8 @@ export function validateSettings(input: unknown, existing?: BotSettings): BotSet
 
 export function settingsToEnv(config: BotSettings, target: { type: 'group' | 'private'; id: string }): Record<string, string> {
   const env: Record<string, string> = {
+    REACTION_ENABLED: String(target.type==='group'&&config.reactionEnabled), REACTION_MAX_PER_RUN:String(config.reactionMaxPerRun), REACTION_JEV_ENABLED:String(target.type==='group'&&config.reactionJevEnabled), REACTION_THRESHOLD:String(config.reactionThreshold), REACTION_COOLDOWN_MS:String(config.reactionCooldownSeconds*1000),
+    STICKER_ENABLED:String(config.stickerEnabled), STICKER_MAX_PER_RUN:String(config.stickerMaxPerRun), STICKER_COLLECT_ENABLED:String(config.stickerCollectEnabled), STICKER_CREATOR_ONLY:String(config.stickerCreatorOnly), STICKER_PREVIEW_ENABLED:String(config.stickerPreviewEnabled),
     MEMORY_ENABLED: String(config.memoryEnabled), MEMORY_DAILY_ENABLED: String(config.memoryDailyEnabled), MEMORY_DAILY_TIME: config.memoryDailyTime, MEMORY_TIMEZONE: config.memoryTimezone,
     MEMORY_AFTER_COMPACTION: String(config.memoryAfterCompaction), MEMORY_RECALL_TOKENS: String(config.memoryRecallTokens), MEMORY_MODEL: config.memoryModel, MEMORY_BASE_URL: config.memoryBaseUrl, MEMORY_API_KEY: config.memoryApiKey ?? '', MEMORY_REASONING: config.memoryReasoning,
     MEMORY_EMBEDDING_PROVIDER: config.memoryEmbeddingProvider, MEMORY_EMBEDDING_BASE_URL: config.memoryEmbeddingBaseUrl, MEMORY_EMBEDDING_MODEL: config.memoryEmbeddingModel, MEMORY_EMBEDDING_API_KEY: config.memoryEmbeddingApiKey ?? '',

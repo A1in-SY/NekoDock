@@ -42,13 +42,13 @@ process.on('message', (raw: PiParentMessage) => {
     const request = pending.get(raw.id); pending.delete(raw.id);
     if (raw.accepted) request?.resolve(raw.receipt??{accepted:true});
     else request?.reject(raw.error?new ReplyToolError(raw.error.code,raw.error.message,raw.error.messageIndex):new Error('Reply request unavailable. Do not resend automatically.'));
-  } else if(raw.type==='recall-result') {
+  } else if(raw.type==='recall-result'||raw.type==='reaction-result') {
     const request=pending.get(raw.id);pending.delete(raw.id);
     if(raw.ok)request?.resolve(raw.result);
     else request?.reject(raw.error?new ReplyToolError(raw.error.code,raw.error.message,raw.error.messageIndex):new Error('Recall request unavailable.'));
   } else if(raw.type==='recall-event') {
     if(validChatRecallEvent(raw.event))pendingRecalls.set(raw.event.eventId,raw.event);
-  } else if(raw.type==='task-result'||raw.type==='skill-result'||raw.type==='memory-result') {
+  } else if(raw.type==='task-result'||raw.type==='skill-result'||raw.type==='memory-result'||raw.type==='sticker-result') {
     const request=pendingTasks.get(raw.id);pendingTasks.delete(raw.id);
     if(raw.ok)request?.resolve(raw.result);else request?.reject(new Error(raw.error??'Task operation unavailable.'));
   } else if (raw.type === 'start' && !started) {
@@ -220,8 +220,11 @@ async function executeObserved(start: PiStart): Promise<void> {
       // process cancellation is bounded by the parent's process-group timeout.
     });
   }, { ...(start.taskManagement?{manage:(request,operationId)=>taskRpc({type:'task-manage',request,operationId})}:{}),
-    ...(start.taskState?{saveState:(data,expectedVersion)=>taskRpc({type:'task-state',data,expectedVersion})}:{}) },{searchFetch:searchNetwork.fetch},start.recallEnabled?{
-      recall:async(request,signal,toolCallId)=>{
+    ...(start.taskState?{saveState:(data,expectedVersion)=>taskRpc({type:'task-state',data,expectedVersion})}:{}) },{searchFetch:searchNetwork.fetch},(start.recallEnabled||start.reactionEnabled)?{
+      ...(start.reactionEnabled?{reactMessage:async(request:import('./reaction-contract.js').ReactionRequest,signal?:AbortSignal,toolCallId?:string)=>{
+        if(cancelled||signal?.aborted)throw new Error('Reaction unavailable.');const id=randomUUID();return await new Promise<unknown>((resolve,reject)=>{pending.set(id,{resolve,reject});send({type:'reaction',id,request,...(toolCallId?{toolCallId}:{})});});
+      }}:{}),
+      ...(start.recallEnabled?{recall:async(request,signal,toolCallId)=>{
         if(cancelled||signal?.aborted)throw new Error('Recall request unavailable.');
         const id=randomUUID();const result=await new Promise<unknown>((resolve,reject)=>{
           pending.set(id,{resolve,reject});send({type:'recall',id,request,...(toolCallId?{toolCallId}:{})});
@@ -230,10 +233,18 @@ async function executeObserved(start: PiStart): Promise<void> {
         if(Array.isArray(events))for(const event of events)if(validChatRecallEvent(event))pendingRecalls.set(event.eventId,event);
         return result;
       },
+    }:{}),
     }:undefined, start.skillManagement ? {
       manage: (request, operationId) => taskRpc({ type: 'skill-manage', request, operationId }),
+    } : undefined, start.stickerCollection ? {
+      collect: async (request, operationId) => {
+        if (cancelled) throw new Error('Sticker collection cancelled.');
+        const id = randomUUID();
+        return new Promise<unknown>((resolve, reject) => { pendingTasks.set(id, {resolve, reject}); send({type:'sticker-collect',id,request,operationId}); });
+      },
     } : undefined);
-  if ((start.operation === 'run' || start.operation === 'preview') && start.memoryRead) tools.push(...createMemoryTools(memoryReads));
+  if(start.reactionOnly)tools.splice(0,tools.length,...tools.filter(tool=>tool.name==='react_message'));
+  if (!start.reactionOnly&&(start.operation === 'run' || start.operation === 'preview') && start.memoryRead) tools.push(...createMemoryTools(memoryReads));
   const skillsLoaded: LoadSkillsResult = config.skillsDir && (start.operation === 'run' || start.operation === 'scheduled' || start.operation === 'preview')
     ? (() => {
         const result = loadSkillsFromDir({ dir: config.skillsDir, source: 'path' });

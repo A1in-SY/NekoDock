@@ -1,3 +1,4 @@
+import {validateReactionRequest} from './reaction-contract.js';
 import { spawn, execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdir, open, readFile, realpath, stat } from 'node:fs/promises';
@@ -14,6 +15,8 @@ import type { SkillToolRequest } from './skill-contract.js';
 import { proxyEnvironment, type NetworkProxyConfig } from './network.js';
 import { REPLY_ACCEPTED_NOTICE } from './reply-receipt.js';
 import { observeChild } from './activity.js';
+import { searchStickers } from './sticker-search.js';
+import { validateStickerCollection, type StickerCollectionRequest } from './sticker-tools.js';
 
 function within(root: string, path: string): boolean {
   const child = relative(root, path); return !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`);
@@ -63,10 +66,11 @@ export function createPiTools(config: PiConfig, send: (request: unknown, signal?
   manage?: (request:TaskToolRequest,operationId:string)=>Promise<unknown>;
   saveState?: (data:Record<string,unknown>,expectedVersion:number)=>Promise<unknown>;
 }, network?:{searchFetch?:typeof globalThis.fetch}, replies?: {
-  recall: (request: {messageRef:string}, signal?: AbortSignal, toolCallId?: string) => Promise<unknown>;
+  reactMessage?: (request:import('./reaction-contract.js').ReactionRequest,signal?:AbortSignal,toolCallId?:string)=>Promise<unknown>;
+  recall?: (request: {messageRef:string}, signal?: AbortSignal, toolCallId?: string) => Promise<unknown>;
 }, skillTools?: {
   manage?: (request: SkillToolRequest, operationId: string) => Promise<unknown>;
-}): ToolDefinition<any, any>[] {
+}, stickerTools?: { collect?: (request: StickerCollectionRequest, operationId: string) => Promise<unknown> }): ToolDefinition<any, any>[] {
   const checked = (path: string, missing = false) => workspacePath(config.workspace, path, missing);
   const readAllowed = (path: string) => readablePath(config.workspace, path, config.skillsDir ? [config.skillsDir] : []);
   const read = async (path: string) => {
@@ -126,6 +130,16 @@ export function createPiTools(config: PiConfig, send: (request: unknown, signal?
     parameters: Type.Object({ urls: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 20 }) }, { additionalProperties: false }),
     execute: async (_id, params, signal) => textResult(await provider.fetch(params as { urls: string[] }, signal ?? new AbortController().signal)),
   });
+  if (config.stickerEnabled) tools.push({ name: 'search_stickers', label: 'search_stickers', promptSnippet: 'Search your available sticker library.',
+    description: 'Search available stickers by name, tags and description. Results are metadata only; send a selected stable stickerId with send_message using {type:"sticker",stickerId}. Never invent a sticker ID.',
+    parameters: Type.Object({ query: Type.Optional(Type.String({maxLength:500})), tag: Type.Optional(Type.String({maxLength:64})), group: Type.Optional(Type.String({maxLength:64})), limit: Type.Optional(Type.Integer({minimum:1,maximum:30})) }, {additionalProperties:false}),
+    execute: async (_id, params) => textResult(searchStickers(config.stickers ?? [], params as import('./sticker-search.js').StickerSearch)),
+  });
+  if (config.stickerEnabled && config.stickerCollectEnabled && stickerTools?.collect) tools.push({ name: 'collect_sticker', label: 'collect_sticker', executionMode: 'sequential',
+    description: 'Save a quoted incoming sticker to this instance library only when a current human explicitly asks. sourceMessageId must be that human request; targetMessageId must be its quoted sticker message. Supply a semantic name, description and tags.' + (config.stickerCreatorOnly !== false ? ' Only the creator or an administrator may manage the library.' : ''),
+    parameters: Type.Object({sourceMessageId:Type.String({minLength:1,maxLength:200}),targetMessageId:Type.String({minLength:1,maxLength:200}),name:Type.String({minLength:1,maxLength:64}),description:Type.String({maxLength:500}),tags:Type.Array(Type.String({minLength:1,maxLength:64}),{maxItems:12})},{additionalProperties:false}),
+    execute: async (id, params) => textResult(await stickerTools.collect!(validateStickerCollection(params), id)),
+  });
   tools.push({ name: 'send_message', label: 'send_message', promptSnippet: 'Send chat replies.',
     description: 'Deliver one or more chat messages using this actual tool. Each text or text-and-mention message may set replyTo to a real, existing QQ messageId supplied in this conversation; never quote a recalled message. Image messages cannot set replyTo. Quoted replies are delivered as text. accepted=true means the sending system has persisted and taken responsibility for this content. When provided, sent means NapCat acknowledged every part, not that anyone read it; pending means delivery continues and is not a failure. Never resend or recall solely because delivery is pending. failed means confirmed non-delivery, unconfirmed means delivery is uncertain, partial means only some parts succeeded, and cancelled means no parts were sent. Inspect part counts and bounded error codes; never automatically resend a whole message after partial or unconfirmed delivery. Returned messageRefs identify your logical messages for recall_message, not QQ message IDs for quoting. Each intended reply must be submitted once. Tool results continue the same request; they do not reset its phase. For substantive human-requested research or scripting, send one brief opening before the work, continue, then send the useful result. For chat, quick lookups, simple fixed reminders and scheduled execution, send only the useful answer or confirmation; no task-start message. After the useful final reply is accepted, finish immediately without another send or duplicate final text, including when delivery is pending. Keep the persona voice and sparse meaningful updates.',
     executionMode: 'sequential', parameters: Type.Unsafe({ type: 'object', properties: { messages: replyMessagesSchema(config.targetType) }, required: ['messages'], additionalProperties: false }),
@@ -134,10 +148,15 @@ export function createPiTools(config: PiConfig, send: (request: unknown, signal?
       return { ...receipt, notice: receipt.notice ?? REPLY_ACCEPTED_NOTICE };
     }),
   });
-  if (replies) tools.push({name:'recall_message',label:'recall_message',promptSnippet:'Recall one of your own chat replies.',
+  if(config.targetType==='group'&&config.reactionEnabled&&replies?.reactMessage)tools.push({name:'react_message',label:'react_message',executionMode:'sequential',
+    description:'Add or remove your own reaction on a real, unrecalled QQ messageId in this group. A natural reaction may be your only reply. Use a common basic emoji or aliases thumbs_up, laugh, heart, ok, question, sob, doge, fire, meow. Never invent IDs or retry an unconfirmed action.',
+    parameters:Type.Object({messageId:Type.String({minLength:1,maxLength:200}),emoji:Type.String({minLength:1,maxLength:64}),action:Type.Optional(Type.Union([Type.Literal('add'),Type.Literal('remove')]))},{additionalProperties:false}),
+    execute:async(id,params,signal)=>{try{return textResult(await replies.reactMessage!(validateReactionRequest(params),signal,id));}catch(error){return {content:[{type:'text',text:(error as Error).message}],details:undefined,isError:true};}},
+  });
+  if (replies?.recall) tools.push({name:'recall_message',label:'recall_message',promptSnippet:'Recall one of your own chat replies.',
     description:'Cancel or recall one logical chat message using the exact messageRef returned by send_message. Call at most once per agent run, across all model continuations. Failed or unconfirmed attempts also count; further calls return RECALL_LIMIT_REACHED. Only your own model replies in this conversation are eligible. Use this for a clear error, duplicate, or an explicit request to take back your reply; avoid repeated cosmetic corrections. A message may span multiple QQ messages, so inspect partial or unconfirmed results. Claim recall only when the result confirms it. To correct a reply, recall it and then send the corrected content. A recall preserves the historical fact that the message was sent; it does not undo other actions.',
     executionMode:'sequential',parameters:Type.Object({messageRef:Type.String({minLength:1,maxLength:400})},{additionalProperties:false}),
-    execute:async(id,params,signal)=>replyOperationResult(()=>replies.recall(validateRecallRequest(params),signal,id)),
+    execute:async(id,params,signal)=>replyOperationResult(()=>replies.recall!(validateRecallRequest(params),signal,id)),
   });
   if(taskTools?.manage) {
     const operations={create:'create_scheduled_task',list:'list_scheduled_tasks',update:'update_scheduled_task',delete:'delete_scheduled_task'} as const;

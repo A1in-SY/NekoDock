@@ -1,4 +1,7 @@
-import { createHash } from 'node:crypto';
+import {inspectSticker} from '../sticker-package.js';
+import {STICKER_LIMITS} from '../sticker-contract.js';
+import {normalizeReactionEmoji,parseReactionNotice} from '../reaction-contract.js';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { isMp3Snapshot } from '../audio.js';
@@ -195,6 +198,16 @@ export class NapcatGateway {
     if (this.closing || !upstream?.client.connected || !upstream.status.accountId
       || upstream.status.error === 'NAPCAT_ACCOUNT_TARGET_CONFLICT') return;
     const packet = object(event);
+    if(packet?.post_type==='notice'&&packet.notice_type==='group_msg_emoji_like'){
+      const groupId=id(packet.group_id);if(!groupId||id(packet.self_id)!==upstream.status.accountId)return;
+      const reaction=parseReactionNotice(packet,{type:'group',id:groupId});if(!reaction)return;
+      for(const botId of this.routes.get(`${connectionId}:group:${groupId}`)??[]){
+        const bot=this.db.getBot(botId);if(!bot||bot.desiredState!=='running'||bot.connectionId!==connectionId)continue;
+        // Independent notification identities preserve repeated changes to the same message.
+        this.db.enqueueNapcatEvent(botId,event,`reaction:${connectionId}:${randomUUID()}`);
+        const stream=this.streams.get(botId);if(stream)this.pump(stream);
+      }return;
+    }
     if(packet?.post_type==='notice'&&['group_recall','friend_recall'].includes(String(packet.notice_type))) {
       const messageId=id(packet.message_id),selfId=id(packet.self_id),authorId=id(packet.user_id),operatorId=id(packet.operator_id);
       if(!messageId||!authorId||selfId!==upstream.status.accountId||typeof packet.time!=='number'||!Number.isFinite(packet.time)||packet.time<0)return;
@@ -372,6 +385,8 @@ export class NapcatGateway {
     if (!bot || this.closing) return failed('NAPCAT_GATEWAY_UNAVAILABLE');
     const request = validateSend(input, bot.config.imageMaxMiB * 1024 * 1024, bot.config.ttsMaxMiB * 1024 * 1024, bot.targetType);
     if (!request) return failed('NAPCAT_INVALID_SEND_REQUEST');
+    if(request.kind==='reaction'&&(bot.targetType!=='group'||!bot.config.reactionEnabled))return failed('REACTION_DISABLED');
+    if(request.kind==='sticker'&&!bot.config.stickerEnabled)return failed('STICKER_DISABLED');
     if(request.kind==='video'&&!this.db.pluginAssets.verifiesUrl(botId,request.file,this.db.getNapcatConnection(bot.connectionId)?.mediaBaseUrl??''))return failed('NAPCAT_INVALID_VIDEO_ASSET');
     const { deliveryId, deadline: requestedDeadline,metadata, ...message } = request;
     const resourceTimeout = request.kind==='video'?120_000:(this.db.getNapcatConnection(bot.connectionId)?.actionTimeout ?? 15) * 1000;
@@ -422,6 +437,10 @@ export class NapcatGateway {
       const upstream = this.upstreams.get(connectionId);
       if (upstream?.retiring) return failed('NAPCAT_CONNECTION_RECONFIGURING');
       if (!upstream?.status.online || !upstream.client.connected) return failed('NAPCAT_CONNECTION_UNAVAILABLE');
+      if(message.kind==='reaction'){
+        if(bot.targetType!=='group'||!bot.config.reactionEnabled)return failed('REACTION_DISABLED');
+        const validation=this.db.messageState.validate(botId,[message.messageId]);if(!validation.ok)return failed(validation.code);
+      }
       if((message.kind==='text'||message.kind==='message')&&message.replyTo) {
         const validation=this.db.messageState.validate(botId,[message.replyTo]);if(!validation.ok)return failed(validation.code);
       }
@@ -551,7 +570,8 @@ function validateSend(input: unknown, imageMaxBytes: number, voiceMaxBytes: numb
   if (!value || typeof value.deliveryId !== 'string' || !/^[A-Za-z0-9_.:-]{1,160}$/.test(value.deliveryId)
     || typeof value.deadline !== 'number' || !Number.isSafeInteger(value.deadline) || value.deadline <= 0) return null;
   const kind = value.kind;
-  const fields = kind === 'text' ? ['text', 'replyTo'] : kind === 'video' || kind === 'image' || kind === 'voice' ? ['file'] : kind === 'message' ? ['segments','replyTo'] : null;
+  if(kind==='sticker')imageMaxBytes=STICKER_LIMITS.maxFileBytes;
+  const fields = kind==='reaction'?['messageId','emojiId','set']:kind==='sticker'?['file','summary']:kind === 'text' ? ['text', 'replyTo'] : kind === 'video' || kind === 'image' || kind === 'voice' ? ['file'] : kind === 'message' ? ['segments','replyTo'] : null;
   if (!fields || Object.keys(value).some(key => !['deliveryId', 'deadline', 'kind','metadata', ...fields].includes(key))) return null;
   if(value.metadata!==undefined){const meta=object(value.metadata);
     if(!meta||Object.keys(meta).some(key=>!['messageRef','conversationId','origin','logicalMessageIndex','partIndex','runId'].includes(key))||meta.origin!=='model'
@@ -559,6 +579,11 @@ function validateSend(input: unknown, imageMaxBytes: number, voiceMaxBytes: numb
       ||!id(meta.messageRef)||!id(meta.conversationId)||!Number.isSafeInteger(meta.logicalMessageIndex)||(meta.logicalMessageIndex as number)<0
       ||!Number.isSafeInteger(meta.partIndex)||(meta.partIndex as number)<0)return null;
   }
+  if(kind==='reaction'){
+    if(targetType!=='group'||!id(value.messageId)||typeof value.emojiId!=='string'||typeof value.set!=='boolean')return null;
+    try{normalizeReactionEmoji(value.emojiId);}catch{return null;}return value as NapcatSendRequest;
+  }
+  if(kind==='sticker'&&(typeof value.summary!=='string'||value.summary.length>32))return null;
   if (kind === 'text') return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 1000000
     && (value.replyTo === undefined || typeof value.replyTo === 'string' && value.replyTo.length > 0) ? value as NapcatSendRequest : null;
   if (kind === 'message') return targetType === 'group' && isSegmentMessage({ type: 'message', segments: value.segments })
@@ -569,5 +594,7 @@ function validateSend(input: unknown, imageMaxBytes: number, voiceMaxBytes: numb
   const encoded = value.file.slice(9);
   if (!encoded || encoded.length > Math.ceil(imageMaxBytes / 3) * 4 || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) return null;
   const bytes = Buffer.from(encoded, 'base64');
-  return bytes.length <= imageMaxBytes && bytes.toString('base64') === encoded ? value as NapcatSendRequest : null;
+  if(bytes.length>imageMaxBytes||bytes.toString('base64')!==encoded)return null;
+  if(kind==='sticker')try{inspectSticker(bytes);}catch{return null;}
+  return value as NapcatSendRequest;
 }

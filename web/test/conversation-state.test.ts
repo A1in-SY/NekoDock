@@ -380,3 +380,41 @@ test("scheduled activity follows the worker heartbeat and does not replace an ac
   current.items.push(event(5, "schedule.run.updated", "task-run", { run: { id: "task-run", status: "completed" } }));
   assert.equal(conversationActivity(current, true), null);
 });
+
+test('reaction snapshots update the same message across users and removals without extra chat rows', () => {
+  const current = view([]);
+  const first = [{ emojiId: '76', emoji: '👍', count: 1, selfReacted: false }];
+  const second = [{ emojiId: '76', emoji: '👍', count: 2, selfReacted: true }, { emojiId: '66', emoji: '❤️', count: 1, selfReacted: false }];
+  current.items = [
+    { seq: 1, type: 'message.received', time: 1, payload: { messageId: 'one', text: 'hello' } },
+    { seq: 2, type: 'message.reactions.updated', time: 2, payload: { messageId: 'one', reactions: first } },
+    { seq: 3, type: 'message.reactions.updated', time: 3, payload: { messageId: 'one', reactions: second } },
+  ];
+  assert.equal(conversationDisplay(current).length, 1);
+  assert.deepEqual(conversationDisplay(current)[0]!.payload.reactions, second);
+  assert.equal(current.items[0]!.payload.reactions, undefined);
+  current.items.push({ seq: 4, type: 'message.reactions.updated', time: 4, payload: { messageId: 'one', reactions: [] } });
+  assert.deepEqual(conversationDisplay(current)[0]!.payload.reactions, []);
+  current.items[0]!.payload = { ...current.items[0]!.payload, reactions: second, reactionsUpdatedSeq: 5 };
+  assert.deepEqual(conversationDisplay(current)[0]!.payload.reactions, second);
+});
+
+test('reaction delivery states settle one status row and outbound split messages aggregate badges', () => {
+  const current = view([]);
+  current.items = [
+    { seq: 1, type: 'reply.accepted', time: 1, payload: { requestId: 'out', messages: [{ type: 'sticker', stickerId: 'stable-cat' }] } },
+    { seq: 2, type: 'delivery.acknowledged', time: 2, payload: { requestId: 'out', partIndex: 0, logicalMessageIndex: 0, messageId: 'qq-first', kind: 'sticker', mediaPath: '/media/cat.gif' } },
+    { seq: 3, type: 'delivery.acknowledged', time: 3, payload: { requestId: 'out', partIndex: 1, logicalMessageIndex: 0, messageId: 'qq-second' } },
+    { seq: 4, type: 'message.reactions.updated', time: 4, payload: { messageId: 'qq-first', reactions: [{ emojiId: '76', emoji: '👍', count: 1, selfReacted: false }] } },
+    { seq: 5, type: 'message.reactions.updated', time: 5, payload: { messageId: 'qq-second', reactions: [{ emojiId: '76', emoji: '👍', count: 2, selfReacted: true }] } },
+    { seq: 6, type: 'reaction.updated', time: 6, runId: 'run', payload: { messageId: 'one', emojiId: '76', action: 'add', status: 'started' } },
+    { seq: 7, type: 'reaction.updated', time: 7, runId: 'run', payload: { messageId: 'one', emojiId: '76', action: 'add', status: 'sent' } },
+  ];
+  const display = conversationDisplay(current);
+  assert.equal(display.length, 2);
+  assert.equal(display[1]!.payload.status, 'sent');
+  const message = (display[0]!.payload.messages as Record<string, unknown>[])[0]!;
+  assert.equal(message.type, 'sticker');
+  assert.deepEqual(message.reactions, [{ emojiId: '76', emoji: '👍', count: 3, selfReacted: true }]);
+  assert.equal((display[0]!.payload.deliveries as Record<string, unknown>[])[0]!.mediaPath, '/media/cat.gif');
+});

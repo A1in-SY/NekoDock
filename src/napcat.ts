@@ -1,3 +1,4 @@
+import { normalizeReactionEmoji } from './reaction-contract.js';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { isMp3Snapshot } from './audio.js';
@@ -280,6 +281,11 @@ export class NapCatClient implements MessageSender {
     return this.sendSegments(textSegments(text, replyTo), signal);
   }
 
+  async reactMessage(messageId:string,emojiId:string,set:boolean,signal:AbortSignal):Promise<void>{
+    if(this.options.target.type!=='group')throw new Error('Reactions require a group.');
+    normalizeReactionEmoji(emojiId);await this.request('set_msg_emoji_like',{message_id:messageId,emoji_id:emojiId,set},signal,Date.now()+this.options.actionTimeoutMs,0);
+  }
+  async sendSticker(file:string,summary:string,signal:AbortSignal):Promise<SendReceipt>{return this.sendSegments([{type:'image',data:{file,sub_type:1,summary}}],signal);}
   async sendImage(file: string, signal: AbortSignal): Promise<SendReceipt> {
     return this.sendSegments([{ type: 'image', data: { file, sub_type: 0 } }], signal);
   }
@@ -303,8 +309,10 @@ export class NapCatClient implements MessageSender {
 
   /** Shared gateways choose the destination from their authenticated instance binding. */
   async sendTo(target: Target, message: NapcatOutgoingMessage, signal: AbortSignal, deadline?: number): Promise<SendReceipt> {
+    if(message.kind==='reaction'){if(target.type!=='group')throw new Error('Reactions require a group.');normalizeReactionEmoji(message.emojiId);await this.request('set_msg_emoji_like',{message_id:message.messageId,emoji_id:message.emojiId,set:message.set},signal,deadline??Date.now()+this.options.actionTimeoutMs,0);return {};}
     let segments: Segment[];
-    if (message.kind === 'text') segments = textSegments(message.text, message.replyTo);
+    if(message.kind==='sticker')segments=[{type:'image',data:{file:message.file,sub_type:1,summary:message.summary}}];
+    else if (message.kind === 'text') segments = textSegments(message.text, message.replyTo);
     else if (message.kind === 'image') segments = [{ type: 'image', data: { file: message.file, sub_type: 0 } }];
     else if (message.kind === 'video') segments = [{ type: 'video', data: { file: message.file } }];
     else if (message.kind === 'voice') {

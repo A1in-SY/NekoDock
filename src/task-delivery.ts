@@ -66,5 +66,5 @@ export async function deliverTaskMessage(options:TaskDeliveryOptions,request:Rep
   return {status:acknowledgedParts===parts.length?'acknowledged':acknowledgedParts>0?'partial':unknown?'unconfirmed':'failed',acknowledgedMessages:messagesOK.filter(Boolean).length};
 }
 function partText(part:ReplyPart):string {
-  return typeof part==='string'?part:part.type==='image'?'[image]':part.type==='voice'?part.text:part.segments.map(segment=>segment.type==='text'?segment.text:`@${segment.userId}`).join('');
+  return typeof part==='string'?part:part.type==='image'?'[image]':part.type==='voice'?part.text:part.type==='sticker'?`[表情包: ${part.name} — ${part.description}]`:part.segments.map(segment=>segment.type==='text'?segment.text:`@${segment.userId}`).join('');
 }

@@ -1,3 +1,4 @@
+import {normalizeReactionEmoji,validateReactionRequest,type ReactionResult} from './reaction-contract.js';
 import { prepareReplyParts, transmitReply } from './reply-delivery.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,6 +19,7 @@ import { waitForReplyReceipt } from './reply-receipt.js';
 import { activity, withActivityReporter } from './activity.js';
 import { publishProcessSample } from './process-sample-channel.js';
 import type { ActivityKind, ActivityName } from './activity-contract.js';
+import type { StickerSync } from './sticker-sync.js';
 
 const commandReplies: Record<CommandResult, string> = {
   help: [
@@ -42,6 +44,14 @@ export class Processor {
   private wake: (() => void) | undefined;
   private notified = true;
   private draining=false;
+  private lightReactionMessage:{messageId:string;conversationId:string;seq:number;expiresAt:number}|undefined;
+  private lastLightReaction=0;
+  queueLightReaction(messageId:string):boolean{
+    if(this.draining||this.active||this.options.store.isBusy()||!this.options.reactions?.enabled||!this.options.agent.runReaction||this.lightReactionMessage||Date.now()-this.lastLightReaction<(this.options.reactions.cooldownMs??60000))return false;
+    const source=this.options.store.chatMessageForQQ(messageId),message=this.options.store.getMessage(messageId);
+    if(!source||source.conversationId!==this.options.store.recorder.conversationId||source.recalled||!message||message.seq<=this.options.store.getCursor())return false;
+    this.lightReactionMessage={messageId,conversationId:source.conversationId,seq:message.seq,expiresAt:Date.now()+30000};this.notify();return true;
+  }
   private active=false;
   private activeCommand:number|null=null;
   private drainCommand:number|null=null;
@@ -75,6 +85,8 @@ export class Processor {
     speech?: SpeechProvider | null; voiceReplyEnabled?: boolean;
     voiceReplyProbability?: number; ttsMaxChars?: number; random?: () => number;
     replyReceiptWaitMs?: number;
+    stickers?: StickerSync; stickerMaxPerRun?: number;
+    reactions?:{enabled:boolean;maxPerRun:number;cooldownMs?:number};
     scheduler?:Scheduler; taskTools?:TaskTools;
     helpText?:()=>string;
     backgroundActions?:{readonly hasPending:boolean;runNext(signal:AbortSignal):Promise<boolean>;requestDrain?():void};
@@ -115,6 +127,19 @@ export class Processor {
           this.active=true;store.setScheduledBusy(true);let executed=false;
           try {executed=await this.options.scheduler.runNext(signal);} finally {store.setScheduledBusy(false);this.active=false;}
           if(executed)continue;
+        }
+        if(!this.draining&&this.lightReactionMessage&&!store.isBusy()){
+          const queued=this.lightReactionMessage;this.lightReactionMessage=undefined;const messageId=queued.messageId,message=store.getMessage(messageId),source=store.chatMessageForQQ(messageId);
+          if(message&&message.seq===queued.seq&&message.seq>store.getCursor()&&queued.expiresAt>Date.now()&&source?.conversationId===queued.conversationId&&queued.conversationId===store.recorder.conversationId&&!source.recalled&&agent.runReaction){
+            const runId=randomUUID(),runController=new AbortController(),runSignal=AbortSignal.any([signal,runController.signal]);
+            this.active=true;store.setScheduledBusy(true);this.lastLightReaction=Date.now();let finish!:(result:RunCancelResult)=>void;
+            this.currentRun={view:{runId,conversationId:store.recorder.conversationId,throughSeq:message.seq,startedAt:Date.now(),phase:'generating'},controller:runController,done:new Promise(resolve=>{finish=resolve;}),finish:result=>finish(result)};
+            store.recorder.append('run.started',{throughSeq:message.seq,messageIds:[messageId],replyAllowed:false,kind:'reaction'},undefined,{runId});
+            try{const deliveries=this.replyTools(message.seq,runSignal,runId,signal,1);await agent.runReaction(message,runSignal,{send:async()=>{throw new ReplyToolError('REACTION_ONLY','This turn only permits one reaction.');},reactMessage:deliveries.tools.reactMessage},event=>store.recorder.append(event.type,event.payload,undefined,{runId}),runId);store.recorder.append('run.completed',{kind:'reaction'},undefined,{runId});}
+            catch{store.recorder.append(runController.signal.aborted?'run.cancelled':'run.failed',{kind:'reaction'},undefined,{runId});}
+            finally{this.currentRun.finish(runController.signal.aborted?'cancelled':'already_finished');this.currentRun=undefined;store.setScheduledBusy(false);this.active=false;}
+            continue;
+          }
         }
         const batch = this.draining?store.peekPendingBatch():store.openOrCreateBatch(batchSize);
         if (!batch) {
@@ -248,15 +273,46 @@ export class Processor {
     } finally { signal.removeEventListener('abort', abort); this.wake = undefined; }
   }
 
-  private replyTools(throughSeq: number, signal: AbortSignal, runId: string, deliverySignal:AbortSignal=signal): { tools: ReplyTools; flush(): Promise<void> } {
+  private replyTools(throughSeq: number, signal: AbortSignal, runId: string, deliverySignal:AbortSignal=signal,reactionLimit=this.options.reactions?.maxPerRun??3): { tools: ReplyTools; flush(): Promise<void> } {
     const { store, logger } = this.options;
     let tail = Promise.resolve();
     let failed = false;
     let failure: unknown;
     let recallOperationId: string | undefined;
+    let reactionSuccesses=0;
+    const reactionAdds=new Map<string,ReactionResult>();
     const tools: ReplyTools = {
+      ...(this.options.reactions?.enabled&&this.options.sender.reactMessage?{reactMessage:async(input:import('./reaction-contract.js').ReactionRequest,metadata?:{toolCallId?:string}):Promise<ReactionResult>=>{
+        let request:Required<import('./reaction-contract.js').ReactionRequest>;try{request=validateReactionRequest(input);}catch(error){throw new ReplyToolError('REACTION_INVALID_EMOJI',(error as Error).message);}
+        const {emojiId,emoji}=normalizeReactionEmoji(request.emoji),key=`${request.messageId}:${emojiId}`;
+        const base={messageId:request.messageId,emojiId,emoji,action:request.action};
+        if(signal.aborted)return {...base,status:'cancelled',code:'RUN_CANCELLED'};
+        const source=store.chatMessageForQQ(request.messageId);if(!source||source.conversationId!==store.recorder.conversationId||source.recalled)throw new ReplyToolError(source?.recalled?'REACTION_TARGET_RECALLED':'REACTION_TARGET_UNKNOWN','Reaction requires an existing, unrecalled message from this conversation.');
+        if(request.action==='add'&&reactionAdds.has(key))return {...reactionAdds.get(key)!,idempotent:true};
+        if(reactionSuccesses>=reactionLimit)throw new ReplyToolError('REACTION_LIMIT_REACHED','The per-run reaction limit has been reached.');
+        const operationId=`${runId}:${metadata?.toolCallId??randomUUID()}`;
+        const existing=store.reactions.begin(operationId,runId,request.messageId,emojiId,request.action);if(existing!==undefined)return existing??{...base,status:'unconfirmed',code:'REACTION_INTERRUPTED'};
+        store.recorder.append('reaction.updated',{...base,status:'started'},undefined,{runId});
+        let result:ReactionResult;
+        try{
+          await this.options.sender.reactMessage!(request.messageId,emojiId,request.action==='add',deliverySignal,{messageRef:`reaction:${operationId}`,conversationId:store.recorder.conversationId,origin:'model',logicalMessageIndex:0,partIndex:0,runId});
+          result={...base,status:'sent'};reactionSuccesses++;
+          store.reactions.self(request.messageId,emojiId,request.action==='add');
+          if(request.action==='add')reactionAdds.set(key,result);else reactionAdds.delete(key);
+        }catch(error){const detail=error as {deliveryStatus?:string;code?:string};result={...base,status:signal.aborted&&detail.deliveryStatus==='failed'?'cancelled':detail.deliveryStatus==='failed'?'failed':'unconfirmed',code:detail.code&&/^[A-Z_]{1,100}$/u.test(detail.code)?detail.code:'REACTION_UNCONFIRMED'};}
+        store.reactions.finish(operationId,result);store.recorder.append('reaction.updated',{...result},undefined,{runId});
+        if(result.status==='sent')store.recorder.append('message.reactions.updated',{messageId:request.messageId,reactions:store.reactions.list(request.messageId)},undefined,{runId});
+        return result;
+      }}:{}),
       send: async (request, metadata) => {
         if (signal.aborted) throw new Error('Reply acceptance cancelled.');
+        const requestedStickers = request.messages.filter(message => message.type === 'sticker').length;
+        if (requestedStickers && !this.options.stickers) throw new ReplyToolError('STICKERS_DISABLED', 'The sticker library is disabled.');
+        const used = store.listReplyRequests(throughSeq).reduce((count, item) => count + item.messages.filter(message => message.type === 'sticker').length, 0);
+        let remaining = Math.max(0, (this.options.stickerMaxPerRun ?? 1) - used), rejected = 0;
+        const messages = request.messages.filter(message => message.type !== 'sticker' || remaining-- > 0 || (++rejected, false));
+        if (!messages.length) throw new ReplyToolError('STICKER_LIMIT_REACHED', 'The sticker limit for this run has been reached.');
+        request = { messages };
         await this.validateReplyTargets(request.messages,signal);
         if(signal.aborted)throw new Error('Reply acceptance cancelled.');
         this.replyTargets(request.messages);
@@ -272,7 +328,7 @@ export class Processor {
           try { await this.deliverPending(throughSeq, signal, runId,undefined,deliverySignal); }
           catch (error) { failed = true; failure = error; }
         });
-        return await waitForReplyReceipt({
+        const receipt = await waitForReplyReceipt({
           read: () => {
             // A storage failure cannot provide a trustworthy receipt. Stop the
             // execution; the durable attempt markers still forbid replay.
@@ -283,6 +339,7 @@ export class Processor {
           subscribe: changed => store.recorder.subscribe(changed), settled: tail, signal,
           timeoutMs: this.options.replyReceiptWaitMs,
         });
+        return rejected ? { ...receipt, notice: `${receipt.notice ?? ''} ${rejected} sticker item(s) rejected: STICKER_LIMIT_REACHED.`.trim() } : receipt;
       },
       recall: async (request, metadata) => {
         if(signal.aborted)throw new Error('Reply recall cancelled.');

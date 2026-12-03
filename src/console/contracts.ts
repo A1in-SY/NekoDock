@@ -12,6 +12,8 @@ export interface BotSettings {
   memoryEnabled: boolean; memoryDailyEnabled: boolean; memoryDailyTime: string; memoryTimezone: string; memoryAfterCompaction: boolean; memoryRecallTokens: number;
   memoryModel: string; memoryBaseUrl: string; memoryApiKey?: string; memoryReasoning: '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   memoryEmbeddingProvider: 'none' | 'openai-compatible'; memoryEmbeddingBaseUrl: string; memoryEmbeddingModel: string; memoryEmbeddingApiKey?: string;
+  reactionEnabled: boolean; reactionMaxPerRun: number; reactionJevEnabled: boolean; reactionThreshold: number; reactionCooldownSeconds: number;
+  stickerEnabled: boolean; stickerMaxPerRun: number; stickerCollectEnabled: boolean; stickerCreatorOnly: boolean; stickerPreviewEnabled: boolean;
   replyMode: 'random' | 'jev'; replyProbability: number;
   replyJudgeBaseUrl: string; replyJudgeModel: string; replyJudgeApiKey?: string; replyJudgeThreshold: number; replyJudgeTimeout: number; replyJudgeInstructions: string;
   searchProvider: 'none' | 'tavily' | 'deepseek'; tavilyApiKey?: string; searchBaseUrl: string; searchDepth: 'basic' | 'advanced'; searchResults: number; searchTimeout: number;

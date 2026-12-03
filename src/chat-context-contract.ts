@@ -15,6 +15,7 @@ export interface ChatAsset {
 }
 
 export interface ChatContextMessage {
+  reactions?:import('./reaction-contract.js').ReactionSummary[];
   chatMessageId: string;
   conversationId: string;
   revision: number;

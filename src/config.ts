@@ -10,6 +10,8 @@ export interface Config {
   /** Set by the managed snapshot loader, never inferred from saved Console settings. */
   configRevision?: number;
   target: Target;
+  reactions: {enabled:boolean;maxPerRun:number;jevEnabled:boolean;threshold:number;cooldownMs:number};
+  stickers: {enabled:boolean;maxPerRun:number;collectEnabled:boolean;creatorOnly:boolean;previewEnabled:boolean};
   wsUrl: string;
   token: string;
   dataDir: string;
@@ -191,7 +193,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       throw new Error('VOICE_REPLY_PROBABILITY 必须为 0 至 1 的数字');
     }
   }
+  const reactionThreshold=env.REACTION_THRESHOLD === undefined ? 0.45 : Number(env.REACTION_THRESHOLD);
+  const jevEnabled=type==='group'&&boolean('REACTION_JEV_ENABLED',false);
+  if(!Number.isFinite(reactionThreshold)||reactionThreshold<0||reactionThreshold>1||jevEnabled&&reactionThreshold>=replyThreshold)throw new Error('REACTION_THRESHOLD 必须为 0 至 1 且严格小于主回复阈值');
   return {
+    reactions:{enabled:type==='group'&&boolean('REACTION_ENABLED',false),maxPerRun:number('REACTION_MAX_PER_RUN',3,10),jevEnabled,threshold:reactionThreshold,cooldownMs:number('REACTION_COOLDOWN_MS',60000)},
+    stickers:{enabled:boolean('STICKER_ENABLED',false),maxPerRun:number('STICKER_MAX_PER_RUN',1,5),collectEnabled:boolean('STICKER_COLLECT_ENABLED',false),creatorOnly:boolean('STICKER_CREATOR_ONLY',true),previewEnabled:boolean('STICKER_PREVIEW_ENABLED',false)},
     target: { type, id }, wsUrl: url.toString(), token: env.NAPCAT_TOKEN ?? '', dataDir,
     agentHome: resolve(env.AGENT_HOME ?? `${dataDir}/pi`),
     workspace: resolve(agentValue('AGENT_WORKSPACE', 'CODEX_WORKSPACE') ?? `${dataDir}/workspace`),
