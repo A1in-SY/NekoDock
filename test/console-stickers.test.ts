@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import sharp from 'sharp';
+import { DatabaseSync } from 'node:sqlite';
+import { randomBytes } from 'node:crypto';
+import { STICKER_LIMITS, type StickerRecord } from '../src/sticker-contract.js';
 import { ConsoleDatabase } from '../src/console/database.js';
 import { createConsole } from '../src/console/server.js';
 import { DockerClient } from '../src/console/docker.js';
@@ -22,10 +25,12 @@ test('sticker media supports all four formats, animation, and rejects disguised 
   const oversized=Buffer.from(png);oversized.writeUInt32BE(100_000,16);assert.throws(()=>inspectSticker(oversized),/尺寸/);
 });
 
-test('sticker scope, immutable identity, effective snapshot, binding validation and blob GC',t=>{
+test('global stickers default to each instance with persistent per-instance exclusions and blob scope',t=>{
   const {db,bot,path}=fixture(t),other=db.createBot({name:'Other Bot',targetType:'group',targetId:'10002',config:{}});
-  const global=db.stickers.create(input()),own=db.stickers.create(input('own-cat'),bot.id),empty=db.stickers.workerManifest(other.id);
-  assert.equal(db.stickers.botView(bot.id).sync.enabledCount,1);db.stickers.bind(bot.id,global.stickerId,true);
+  const global=db.stickers.create(input()),own=db.stickers.create(input('own-cat'),bot.id);
+  assert.equal(db.stickers.botView(bot.id).sync.enabledCount,2);assert.equal(db.stickers.workerManifest(other.id).stickers.length,1);
+  assert.deepEqual(db.stickers.listGlobal()[0]!.usedByBots,[bot.id,other.id].sort());
+  db.stickers.bind(other.id,global.stickerId,false);const empty=db.stickers.workerManifest(other.id);assert.equal(empty.stickers.length,0);
   const manifest=db.stickers.workerManifest(bot.id);assert.equal(manifest.stickers.length,2);assert.equal(manifest.snapshotHash,stickerSnapshotHash(manifest.stickers));
   const updated=db.stickers.update(global.stickerId,{name:'renamed-cat'});assert.equal(updated.stickerId,global.stickerId);assert.notEqual(db.stickers.workerManifest(bot.id).snapshotHash,manifest.snapshotHash);assert.equal(db.stickers.workerManifest(other.id).snapshotHash,empty.snapshotHash);
   assert.throws(()=>db.stickers.get(own.stickerId,other.id),/不属于/);assert.throws(()=>db.stickers.blobForBot(other.id,global.sha256),/未在/);
@@ -38,12 +43,84 @@ test('sticker scope, immutable identity, effective snapshot, binding validation 
 
 test('effective sticker count limit rejects changes atomically and ZIP preserves metadata and bytes',t=>{
   const {db,bot}=fixture(t);for(let i=0;i<200;i++)db.stickers.create(input(`cat-${i}`),bot.id);assert.throws(()=>db.stickers.create(input('cat-overflow'),bot.id),/200/);assert.equal(db.stickers.botView(bot.id).instance.length,200);
-  const g1=db.stickers.create(input('global-one')),g2=db.stickers.create(input('global-two'));assert.throws(()=>db.stickers.bindMany(bot.id,[g1.stickerId,g2.stickerId],true),/200/);assert.equal(db.stickers.botView(bot.id).global.filter(x=>x.bound).length,0);
+  assert.throws(()=>db.stickers.create(input('global-overflow')),/200/);assert.equal(db.stickers.listGlobal().length,0);
+  const g1=db.stickers.create({...input('global-one'),enabled:false}),g2=db.stickers.create({...input('global-two'),enabled:false});
+  db.stickers.bindMany(bot.id,[g1.stickerId,g2.stickerId],false);db.stickers.update(g1.stickerId,{enabled:true});db.stickers.update(g2.stickerId,{enabled:true});
+  assert.throws(()=>db.stickers.bindMany(bot.id,[g1.stickerId,g2.stickerId],true),/200/);assert.equal(db.stickers.botView(bot.id).global.filter(x=>x.bound).length,0);
   const items=db.stickers.botView(bot.id).instance.slice(0,3),zip=exportStickerZip(items,sha=>db.stickers.blob(sha)),parsed=extractStickerZip(zip);assert.equal(parsed.length,3);assert.equal(parsed[0]!.name,items[0]!.name);assert.deepEqual(Buffer.from(parsed[0]!.content as string,'base64'),png);assert.deepEqual(parsed[0]!.tags,['猫','开心']);
   const corrupted=Buffer.from(zip);corrupted[50]=corrupted[50]!^0xff;assert.throws(()=>extractStickerZip(corrupted));
   const cd=zip.indexOf(Buffer.from([0x50,0x4b,0x01,0x02])),symlink=Buffer.from(zip);symlink.writeUInt32LE((0o120777<<16)>>>0,cd+38);assert.throws(()=>extractStickerZip(symlink),/符号链接/);
   const traversal=Buffer.from(zip),firstNameLength=traversal.readUInt16LE(26),badName='../'+'x'.repeat(firstNameLength-3);traversal.write(badName,30);traversal.write(badName,cd+46);assert.throws(()=>extractStickerZip(traversal),/路径/);
   const bomb=Buffer.from(zip);bomb.writeUInt32LE(6*1024*1024,cd+24);assert.throws(()=>extractStickerZip(bomb),/容量/);
+});
+
+
+test('default sharing migrates old bindings and exclusions survive reopen without affecting new instances',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'stickers-upgrade-')),path=join(dir,'console.sqlite3'),key=join(dir,'master.key');
+  let db=new ConsoleDatabase(path,key);
+  try{
+    const bot=db.createBot({name:'Existing Bot',targetType:'group',targetId:'10001',config:{}}),first=db.stickers.create(input('first-cat')),second=db.stickers.create(input('second-cat'));
+    db.close();const old=new DatabaseSync(path);old.prepare('INSERT INTO bot_sticker_bindings VALUES(?,?)').run(bot.id,first.stickerId);old.exec('DROP TABLE bot_sticker_exclusions');old.close();
+    db=new ConsoleDatabase(path,key);assert.equal(db.stickers.workerManifest(bot.id).stickers.length,2);assert.equal(db.stickers.botView(bot.id).global.every(x=>x.bound),true);
+    db.stickers.bind(bot.id,second.stickerId,false);db.close();db=new ConsoleDatabase(path,key);
+    assert.deepEqual(db.stickers.workerManifest(bot.id).stickers.map(x=>x.stickerId),[first.stickerId]);
+    const newer=db.createBot({name:'New Bot',targetType:'private',targetId:'10002',config:{stickerEnabled:false}});assert.equal(db.stickers.workerManifest(newer.id).stickers.length,2);assert.equal(newer.config.stickerEnabled,false);
+    const added=db.stickers.create(input('later-cat'));assert.equal(db.stickers.workerManifest(bot.id).stickers.length,2);assert.equal(db.stickers.workerManifest(newer.id).stickers.length,3);
+    db.stickers.update(second.stickerId,{enabled:false});assert.equal(db.stickers.botView(bot.id).global.find(x=>x.stickerId===second.stickerId)!.bound,false);
+    db.stickers.update(second.stickerId,{enabled:true});assert.equal(db.stickers.workerManifest(bot.id).stickers.length,2);assert.equal(db.stickers.workerManifest(newer.id).stickers.length,3);
+    db.stickers.bind(bot.id,second.stickerId,true);assert.equal(db.stickers.workerManifest(bot.id).stickers.length,3);
+    db.stickers.bindMany(bot.id,[first.stickerId,second.stickerId],false);assert.throws(()=>db.stickers.bindMany(bot.id,[first.stickerId,'unknown'],true),/不存在/);assert.equal(db.stickers.workerManifest(bot.id).stickers.length,1);
+    assert.deepEqual(db.stickers.listGlobal().find(x=>x.stickerId===added.stickerId)!.usedByBots,[bot.id,newer.id].sort());
+  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('global changes notify every sharing instance and reject effective name collisions atomically',t=>{
+  const {db,bot}=fixture(t),other=db.createBot({name:'Other Bot',targetType:'private',targetId:'10002',config:{}}),own=db.stickers.create(input('own-cat'),other.id);
+  const before=db.getEventCursor();const global=db.stickers.create(input('global-cat'));
+  assert.deepEqual(db.listChanges(before).filter(x=>x.type==='sticker.updated').map(x=>x.botId).sort(),[bot.id,other.id].sort());
+  const hash=db.stickers.workerManifest(other.id).snapshotHash;
+  assert.throws(()=>db.stickers.update(global.stickerId,{name:own.name}),/同名/);assert.equal(db.stickers.get(global.stickerId).name,'global-cat');assert.equal(db.stickers.workerManifest(other.id).snapshotHash,hash);
+  assert.throws(()=>db.stickers.create(input(own.name)),/同名/);assert.equal(db.stickers.listGlobal().length,1);
+  const disabled=db.stickers.create({...input(own.name),enabled:false});assert.throws(()=>db.stickers.update(disabled.stickerId,{enabled:true}),/同名/);assert.equal(db.stickers.get(disabled.stickerId).enabled,false);
+  db.stickers.bind(other.id,disabled.stickerId,false);db.stickers.update(disabled.stickerId,{enabled:true});assert.equal(db.stickers.workerManifest(other.id).stickers.length,2);
+  const cursor=db.getEventCursor();db.stickers.delete(global.stickerId);assert.deepEqual(db.listChanges(cursor).filter(x=>x.type==='sticker.updated').map(x=>x.botId).sort(),[bot.id,other.id].sort());assert.notEqual(db.stickers.workerManifest(other.id).snapshotHash,hash);
+});
+
+
+
+test('copying an instance sticker to global preserves its source and shares with other instances atomically',t=>{
+  const {db,bot,path}=fixture(t),other=db.createBot({name:'Other Bot',targetType:'private',targetId:'10002',config:{}}),own=db.stickers.create(input('own-cat'),bot.id);
+  const sourceHash=db.stickers.workerManifest(bot.id).snapshotHash,otherHash=db.stickers.workerManifest(other.id).snapshotHash;
+  const copied=db.stickers.promote(bot.id,own.stickerId);assert.equal(copied.scope,'global');assert.equal(copied.name,own.name);assert.notEqual(copied.stickerId,own.stickerId);assert.equal(copied.sha256,own.sha256);
+  assert.deepEqual(db.stickers.get(own.stickerId,bot.id),own);assert.equal(db.stickers.workerManifest(bot.id).snapshotHash,sourceHash);assert.deepEqual(db.stickers.workerManifest(bot.id).stickers.map(x=>x.stickerId),[own.stickerId]);
+  assert.notEqual(db.stickers.workerManifest(other.id).snapshotHash,otherHash);assert.deepEqual(db.stickers.workerManifest(other.id).stickers.map(x=>x.stickerId),[copied.stickerId]);assert.deepEqual(db.stickers.listGlobal()[0]!.usedByBots,[other.id]);
+  assert.equal(db.stickers.botView(bot.id).global[0]!.bound,false);assert.throws(()=>db.stickers.bind(bot.id,copied.stickerId,true),/同名/);assert.equal(db.stickers.botView(bot.id).global[0]!.bound,false);assert.equal(db.stickers.workerManifest(bot.id).snapshotHash,sourceHash);
+  const conflict=db.stickers.create(input('conflict-cat'),bot.id);db.stickers.create(input('conflict-cat'),other.id);
+  const cursor=db.getEventCursor(),before=db.stickers.listGlobal(),raw=new DatabaseSync(path,{readOnly:true});
+  try{
+    const exclusions=raw.prepare('SELECT COUNT(*) AS count FROM bot_sticker_exclusions').get()!.count;
+    assert.throws(()=>db.stickers.promote(bot.id,conflict.stickerId),/同名/);assert.deepEqual(db.stickers.listGlobal(),before);assert.equal(db.getEventCursor(),cursor);assert.equal(raw.prepare('SELECT COUNT(*) AS count FROM bot_sticker_exclusions').get()!.count,exclusions);assert.equal(db.stickers.get(conflict.stickerId,bot.id).name,'conflict-cat');
+  }finally{raw.close();}
+});
+
+test('global byte limits roll back uploads while exclusions allow a larger shared library',async t=>{
+  const {db,bot}=fixture(t),large=await sharp(randomBytes(1024*1024*4),{raw:{width:1024,height:1024,channels:4}}).png({compressionLevel:0}).toBuffer();
+  const content=large.toString('base64'),capacity=Math.floor(STICKER_LIMITS.maxEffectiveBytes/large.length),created:StickerRecord[]=[];
+  for(let i=0;i<capacity;i++)created.push(db.stickers.create({...input(`large-${i}`),content}));
+  assert.throws(()=>db.stickers.create({...input('large-overflow'),content}),/200 MiB/);assert.equal(db.stickers.listGlobal().length,capacity);
+  db.stickers.bind(bot.id,created[0]!.stickerId,false);const extra=db.stickers.create({...input('large-extra'),content});assert.equal(db.stickers.workerManifest(bot.id).stickers.length,capacity);
+  assert.throws(()=>db.stickers.bind(bot.id,created[0]!.stickerId,true),/200 MiB/);assert.equal(db.stickers.botView(bot.id).global.find(x=>x.stickerId===created[0]!.stickerId)!.bound,false);
+  db.stickers.delete(extra.stickerId);db.stickers.bind(bot.id,created[0]!.stickerId,true);assert.equal(db.stickers.workerManifest(bot.id).stickers.length,capacity);
+});
+
+test('new instances reject an oversized default global library without partial records',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'stickers-new-bot-')),path=join(dir,'console.sqlite3'),db=new ConsoleDatabase(path,join(dir,'master.key'));
+  try{
+    const globals:StickerRecord[]=[];for(let i=0;i<201;i++)globals.push(db.stickers.create(input(`global-${i}`)));
+    const before=db.getEventCursor();assert.throws(()=>db.createBot({name:'New Bot',targetType:'group',targetId:'10001',config:{}}),/200/);assert.equal(db.listBots().length,0);assert.equal(db.getEventCursor(),before);
+    const raw=new DatabaseSync(path,{readOnly:true});try{for(const table of ['bots','config_revisions','runtime'])assert.equal(raw.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()!.count,0);}finally{raw.close();}
+    db.stickers.update(globals[0]!.stickerId,{enabled:false});const bot=db.createBot({name:'New Bot',targetType:'group',targetId:'10001',config:{}});assert.equal(db.stickers.workerManifest(bot.id).stickers.length,200);
+  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });
 
 test('sticker collection validates real quote, actor, target, recall, account and operation idempotency',async t=>{
@@ -77,6 +154,8 @@ test('sticker HTTP endpoints enforce auth, CSRF, worker scope, ZIP and media con
     assert.equal((await app.inject({url:`/internal/workers/${bot.id}/stickers`,headers:{authorization:`Bearer ${other.workerToken}`}})).statusCode,401);
     const internal={authorization:`Bearer ${bot.workerToken}`},manifest=await app.inject({url:`/internal/workers/${bot.id}/stickers`,headers:internal});assert.equal(manifest.json().stickers.length,1);
     const blob=await app.inject({url:`/internal/workers/${bot.id}/stickers/blobs/${item.sha256}`,headers:internal});assert.equal(blob.json().content,png.toString('base64'));
+    const otherDefault=await app.inject({url:`/internal/workers/${other.id}/stickers`,headers:{authorization:`Bearer ${other.workerToken}`}});assert.equal(otherDefault.json().stickers.length,1);
+    const disabled=await app.inject({method:'PUT',url:`/api/bots/${other.id}/stickers/bindings/${item.stickerId}`,headers,payload:{enabled:false}});assert.equal(disabled.statusCode,200,disabled.body);assert.equal(disabled.json().sync.enabledCount,0);
     const inaccessible=await app.inject({url:`/internal/workers/${other.id}/stickers/blobs/${item.sha256}`,headers:{authorization:`Bearer ${other.workerToken}`}});assert.equal(inaccessible.statusCode,400);
     const zip=await app.inject({url:'/api/stickers/export-zip',headers}),imported=await app.inject({method:'POST',url:`/api/bots/${other.id}/stickers/import-zip`,headers:{...headers,'content-type':'application/zip'},payload:zip.rawPayload});assert.equal(imported.statusCode,201,imported.body);assert.equal(imported.json()[0].name,item.name);
     const invalid=await app.inject({method:'POST',url:'/api/stickers',headers,payload:{...input('bad-svg'),content:Buffer.from('<svg/>').toString('base64')}});assert.equal(invalid.statusCode,400);assert.match(invalid.json().error,/PNG/);

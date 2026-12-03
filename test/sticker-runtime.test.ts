@@ -21,12 +21,12 @@ import type { MessageSender, PendingBatch, RecallResult } from '../src/types.js'
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFuoAAAAASUVORK5CYII=';
 const logger = { info() {}, warn() {}, error() {} };
 
-test('mock model searches, sends and recalls a sticker through the durable reply pipeline, then sees a hot update', {timeout:30000}, async t => {
+test('mock model uses a default global sticker through search, send, recall and hot updates', {timeout:30000}, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'nekodock-sticker-runtime-'));
   const workspace = join(dir, 'workspace'); await mkdir(workspace);
   const db = new ConsoleDatabase(join(dir, 'console.sqlite3'), join(dir, 'key'));
   const bot = db.createBot({name:'Sticker fixture',targetType:'group',targetId:'1001',config:{stickerEnabled:true}});
-  const sticker = db.stickers.create({name:'cat-shocked',description:'A shocked orange cat',tags:['shock'],content:png},bot.id);
+  const sticker = db.stickers.create({name:'cat-shocked',description:'A shocked orange cat',tags:['shock'],content:png});
   const sync = new StickerSync({dataDir:join(dir,'worker'),logger,fetchManifest:async()=>db.stickers.workerManifest(bot.id),fetchBlob:async sha=>({content:db.stickers.blobForBot(bot.id,sha).toString('base64')})});
   await sync.sync();
   const store = new BridgeStore(join(dir,'bridge.sqlite3'),{type:'group',id:'1001'});
@@ -84,10 +84,16 @@ test('mock model searches, sends and recalls a sticker through the durable reply
   const events=store.recorder.pending(200);
   const delivered=events.find(event=>event.type==='delivery.acknowledged'&&event.payload.kind==='sticker')!;
   assert.equal(delivered.payload.name,'cat-shocked');assert.match(String(delivered.payload.mediaPath),/\.png$/);
-  db.stickers.update(sticker.stickerId,{description:'A relaxed orange cat'},bot.id);
+  db.stickers.update(sticker.stickerId,{description:'A relaxed orange cat'});
   round=2;insert('2');await until(2);
   assert.deepEqual(sent,['A little surprised.','sticker','sticker']);
   assert.equal(calls.length,6);
+  db.stickers.bind(bot.id,sticker.stickerId,false);
+  await sync.sync();
+  assert.equal(sync.stickers.length,0);
+  db.stickers.bind(bot.id,sticker.stickerId,true);
+  await sync.sync();
+  assert.equal(sync.stickers[0]!.description,'A relaxed orange cat');
 });
 
 test('sticker tools are conditional and sticker preparation bypasses TTS', async t=>{

@@ -436,6 +436,7 @@ export class ConsoleDatabase {
         VALUES (?,?,?,?,?,?,1,'stopped',?,?,?,?,?)`).run(id, name, description, input.targetType, input.targetId, connectionId, volume, this.encrypt(randomBytes(32).toString('hex')), now, now, input.imported ? 1 : 0);
       this.db.prepare('INSERT INTO config_revisions(bot_id,revision,config_cipher,created_at) VALUES (?,1,?,?)').run(id, this.encrypt(this.managedSettings(config)), now);
       this.db.prepare('INSERT INTO runtime(bot_id) VALUES (?)').run(id);
+      this.stickers.assertBotLimits(id);
       this.change(id, 'bot.created');
     });
     return this.requireBot(id);
