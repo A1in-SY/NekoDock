@@ -4,10 +4,10 @@ import { mkdir, open, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { IncomingImageDescriptor } from '../incoming-image-contract.js';
+import { INCOMING_IMAGE_MAX_COUNT, INCOMING_STICKER_IMAGE_INDEX_START, type IncomingImageDescriptor } from '../incoming-image-contract.js';
 import { cacheImage, imageExtension, readIncomingImage } from '../images.js';
 import { fingerprint, logEvent } from '../logging.js';
-import { imageSources } from '../napcat.js';
+import { incomingImageSources } from '../napcat.js';
 import { createNetworkClient } from '../network.js';
 import type { Logger } from '../types.js';
 import type { BotRecord } from './contracts.js';
@@ -74,9 +74,11 @@ export class ConsoleIncomingImages {
     if (previous && !previous.consumer_only) return this.descriptor(previous);
     const bot = this.deps.requireBot(botId);
     const count = this.db.prepare('SELECT COUNT(*) AS count,COALESCE(MAX(image_index),-1) AS last FROM console_incoming_images WHERE bot_id=? AND message_id=? AND consumer_only=0').get(botId, messageId) as {count: number; last: number};
-    if (count.count >= 64) return null;
+    if (count.count >= INCOMING_IMAGE_MAX_COUNT) return null;
+    const nextIndex = count.last + 1 >= INCOMING_STICKER_IMAGE_INDEX_START && count.last + 1 < INCOMING_STICKER_IMAGE_INDEX_START + INCOMING_IMAGE_MAX_COUNT
+      ? INCOMING_STICKER_IMAGE_INDEX_START + INCOMING_IMAGE_MAX_COUNT : count.last + 1;
     if (previous) {
-      this.db.prepare('UPDATE console_incoming_images SET consumer_only=0,image_index=? WHERE id=?').run(count.last + 1, previous.id);
+      this.db.prepare('UPDATE console_incoming_images SET consumer_only=0,image_index=? WHERE id=?').run(nextIndex, previous.id);
       return this.get(botId, previous.id);
     }
     const occupancy = this.db.prepare('SELECT COUNT(*) AS count,COALESCE(SUM(LENGTH(source_cipher)),0) AS bytes FROM console_incoming_images WHERE bot_id=? AND source_cipher IS NOT NULL').get(botId) as {count: number; bytes: number};
@@ -85,7 +87,7 @@ export class ConsoleIncomingImages {
     const attachmentId = randomUUID();
     this.db.prepare(`INSERT INTO console_incoming_images
       (id,bot_id,message_id,image_index,source_key,status,source_cipher,created_at,expires_at,error,source_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(attachmentId, botId, messageId, count.last + 1, sourceKey, full ? 'failed' : 'pending', full ? null : this.deps.encrypt(source), now,
+      .run(attachmentId, botId, messageId, nextIndex, sourceKey, full ? 'failed' : 'pending', full ? null : this.deps.encrypt(source), now,
         now + bot.config.imageTransitHours * 3600_000, full ? '图片下载队列已满' : null, sourceFingerprint(source));
     for (const listener of this.listeners) listener({botId, rejected: full ? 1 : 0});
     return this.get(botId, attachmentId);
@@ -154,19 +156,22 @@ export class ConsoleIncomingImages {
     const value = packet?.message_id;
     const messageId = typeof value === 'string' && value && value.length <= 200 ? value : typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : null;
     if (!messageId) return;
-    const sources = imageSources(JSON.stringify(event));
+    const sources = incomingImageSources(JSON.stringify(event));
     if (!sources.length) return;
     const bot = this.deps.requireBot(botId);
     const occupancy = this.db.prepare('SELECT COUNT(*) AS count,COALESCE(SUM(LENGTH(source_cipher)),0) AS bytes FROM console_incoming_images WHERE bot_id=? AND source_cipher IS NOT NULL').get(botId) as { count: number; bytes: number };
+    let messageCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM console_incoming_images WHERE bot_id=? AND message_id=? AND consumer_only=0').get(botId, messageId)!.n);
     let rejected = 0;
-    for (const [index, source] of sources.entries()) {
+    for (const { index, source, sourceKey } of sources) {
       if (this.db.prepare('SELECT 1 FROM console_incoming_images WHERE bot_id=? AND message_id=? AND image_index=?').get(botId, messageId, index)) continue;
+      if (messageCount >= INCOMING_IMAGE_MAX_COUNT) break;
       const estimate = Math.ceil(Buffer.byteLength(JSON.stringify(source)) * 4 / 3) + 128;
       const full = occupancy.count >= IMAGE_TRANSIT_TASK_LIMITS.count || occupancy.bytes + estimate > IMAGE_TRANSIT_TASK_LIMITS.encryptedSourceBytes;
       const cipher = full ? null : this.deps.encrypt(source);
       this.db.prepare(`INSERT INTO console_incoming_images
-          (id,bot_id,message_id,image_index,status,source_cipher,created_at,expires_at,error,source_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?)`)
-        .run(randomUUID(), botId, messageId, index, full ? 'failed' : 'pending', cipher, now, now + bot.config.imageTransitHours * 3600_000, full ? '图片下载队列已满' : null, sourceFingerprint(source));
+          (id,bot_id,message_id,image_index,source_key,status,source_cipher,created_at,expires_at,error,source_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(randomUUID(), botId, messageId, index, sourceKey ?? null, full ? 'failed' : 'pending', cipher, now, now + bot.config.imageTransitHours * 3600_000, full ? '图片下载队列已满' : null, sourceFingerprint(source));
+      messageCount++;
       if (full) rejected++;
       else { occupancy.count++; occupancy.bytes += Buffer.byteLength(cipher!); }
     }

@@ -2,6 +2,8 @@
 export interface ChatAsset {
   id: string;
   type: 'image' | 'voice' | 'video' | 'file';
+  /** Durable incoming image position used when restoring cached files from a session. */
+  imageIndex?: number;
   path?: string;
   status?: 'pending' | 'ready' | 'failed' | 'expired';
   mimeType?: string;

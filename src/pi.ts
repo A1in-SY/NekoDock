@@ -174,6 +174,7 @@ export class PiRunner implements AgentRunner {
           message.assets = [...(message.assets ?? []).filter(asset => asset.type !== 'image'||asset.origin==='plugin'&&!preparedIds.has(asset.id)), ...ready.map((image, index) => ({
           id: 'attachmentId' in image ? image.attachmentId : `${message.chatMessageId}:image:${index}`,
           type: 'image' as const, ...('status' in image ? {status:image.status} : {status:'ready' as const}),
+          ...('imageIndex' in image && image.imageIndex !== undefined ? {imageIndex:image.imageIndex} : {}),
           ...('path' in image && image.path ? {path:image.path} : {}), ...('error' in image && image.error ? {error:image.error} : {}),
           ...('origin' in image&&image.origin==='plugin'?{origin:'plugin' as const,pluginId:image.pluginId,pluginAssetId:image.assetId}:{}),
         }))];}

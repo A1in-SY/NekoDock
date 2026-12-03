@@ -13,6 +13,7 @@ import type {ChatContextMessage,ContextCommit,ContextSubmission} from '../src/ch
 import type {PendingBatch,RunObservation} from '../src/types.js';
 import {decodeModelCall,respond,pngBase64,type ModelHandler} from './fixtures/pi-e2e.js';
 import {assertModelImage,largeModelImage} from './fixtures/model-image.js';
+import {recoverIncomingImages} from '../src/incoming-image-recovery.js';
 
 const message=(id:string,revision=1):ChatContextMessage=>({chatMessageId:`in:${id}`,conversationId:'conversation-one',revision,
   messageId:id,senderId:'2001',senderName:'Example user',time:1,text:`Message ${id}`,replyTo:null,role:'user',origin:'human'});
@@ -59,6 +60,24 @@ function wireImages(value:unknown):string[] {
   if(value&&typeof value==='object')return Object.values(value).flatMap(wireImages);
   return [];
 }
+
+test('Pi persists prepared sticker and forwarded image indexes for exact session recovery', async t => {
+  let path = '';
+  const f = await fixture(t, {prepareImages: async () => ({files: [path], byMessageId: new Map([['current-indexes', [
+    {attachmentId: 'sticker', imageIndex: 64, status: 'ready' as const, path},
+    {attachmentId: 'forward', imageIndex: 128, status: 'ready' as const, path},
+  ]]])})});
+  await mkdir(join(f.workspace, '.qq-images'));
+  path = join(f.workspace, '.qq-images', 'a'.repeat(64) + '.png');
+  await writeFile(path, Buffer.from(pngBase64, 'base64'));
+  await f.run(input(submission('indexed-images', [message('current-indexes')])));
+  const call = decodeModelCall('/v1/chat/completions', undefined, f.requests[0]!);
+  assert.deepEqual((call.batch[0]!.images as Array<{path: string; imageIndex: number}>).map(image => image.imageIndex), [64, 128]);
+  assert.deepEqual((call.batch[0]!.assets as Array<{imageIndex: number}>).map(image => image.imageIndex), [64, 128]);
+  const restored: unknown[] = [];
+  assert.equal(await recoverIncomingImages(f.session!, new AbortController().signal, async (...args) => {restored.push(args.slice(0, 3)); return true;}), 2);
+  assert.deepEqual(restored, [['current-indexes', 64, path], ['current-indexes', 128, path]]);
+});
 
 test('Pi context compresses a large incoming image before persisting or sending it',async t=>{
   const f=await fixture(t);const original=largeModelImage();const path=join(f.workspace,'large-image.png');await writeFile(path,original);

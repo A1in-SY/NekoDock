@@ -1,5 +1,7 @@
 /** Stable, instance-scoped references. Download credentials never cross this boundary. */
 export const INCOMING_IMAGE_MAX_COUNT = 64;
+/** Keep new sticker attachments separate from ordinary/forwarded images stored by older versions. */
+export const INCOMING_STICKER_IMAGE_INDEX_START = INCOMING_IMAGE_MAX_COUNT;
 
 export interface IncomingImageDescriptor {
   id: string;
@@ -23,6 +25,8 @@ export interface IncomingImageRemote {
 
 export interface CachedIncomingImage {
   attachmentId: string;
+  /** Durable attachment position, independent of the current array order. */
+  imageIndex?: number;
   sourceKey?: string;
   status: 'pending' | 'ready' | 'failed' | 'expired';
   path?: string;

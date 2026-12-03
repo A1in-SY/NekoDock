@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import WebSocket, { WebSocketServer } from 'ws';
-import { imageSources, NapCatClient, normalizeMessage } from '../src/napcat.js';
+import { imageSources, incomingImageSources, incomingMessageText, NapCatClient, normalizeMessage } from '../src/napcat.js';
 import type { Logger, MessageSegment, Target } from '../src/types.js';
 
 const target: Target = { type: 'group', id: '1001' };
@@ -174,6 +174,34 @@ test('ordinary image manifests have a fixed per-message bound', () => {
   const sources = imageSources(JSON.stringify(baseEvent({ message })));
   assert.equal(sources.length, 64);
   assert.equal(sources.at(-1), 'https://example.invalid/63.png');
+});
+
+test('chat vision appends downloadable stickers in a separate stable image namespace', () => {
+  const message = [
+    {type:'image', data:{sub_type:1, file:'base64://c3RpY2tlcg=='}},
+    {type:'image', data:{url:'https://example.invalid/photo.png'}},
+    {type:'mface', data:{url:'https://example.invalid/market.gif'}},
+    {type:'face', data:{id:76}},
+    {type:'mface', data:{file:'/napcat/local.gif'}},
+  ];
+  const raw = JSON.stringify(baseEvent({message}));
+  assert.deepEqual(incomingImageSources(raw), [
+    {index:0,source:'https://example.invalid/photo.png'},
+    {index:64,source:'base64://c3RpY2tlcg==',sourceKey:'sticker:s0'},
+    {index:65,source:'https://example.invalid/market.gif',sourceKey:'sticker:s2'},
+  ]);
+  assert.doesNotMatch(incomingMessageText(raw)!, /base64|https:|napcat/);
+});
+
+test('chat vision shares the 64-image budget across ordinary images and stickers', () => {
+  const message = [
+    ...Array.from({length:63}, (_,i)=>({type:'image',data:{url:`https://example.invalid/${i}.png`}})),
+    ...Array.from({length:100}, (_,i)=>({type:'mface',data:{url:`https://example.invalid/${i}.gif`}})),
+  ];
+  const sources = incomingImageSources(JSON.stringify(baseEvent({message})));
+  assert.equal(sources.length, 64);
+  assert.deepEqual(sources.at(-1), {index:64,source:'https://example.invalid/0.gif',sourceKey:'sticker:s63'});
+  for(const raw of ['invalid','null','[]','{}','{"message":null}']) assert.deepEqual(incomingImageSources(raw),[]);
 });
 
 async function waitFor(condition: () => boolean): Promise<void> {

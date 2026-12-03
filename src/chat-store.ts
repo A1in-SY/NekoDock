@@ -114,7 +114,7 @@ export class ChatStore {
   }
   images(messageId: string, images: CachedIncomingImage[]): void {
     const row=this.get(`in:${messageId}`);if(!row)return;
-    const assets:ChatAsset[]=images.map(image=>({id:image.attachmentId,type:'image',status:image.status,...(image.path?{path:image.path}:{}),...(image.error?{error:image.error}:{}),
+    const assets:ChatAsset[]=images.map(image=>({id:image.attachmentId,type:'image',status:image.status,...(image.imageIndex!==undefined?{imageIndex:image.imageIndex}:{}),...(image.path?{path:image.path}:{}),...(image.error?{error:image.error}:{}),
       ...(image.origin==='plugin'?{origin:'plugin' as const,pluginId:image.pluginId,pluginAssetId:image.assetId}:{})}));
     const present=new Set(assets.map(asset=>asset.id));
     // Incoming QQ callbacks may arrive independently of plugin source-image preparation.

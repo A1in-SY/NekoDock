@@ -5,7 +5,7 @@ import { isMp3Snapshot } from './audio.js';
 import { isSegmentMessage } from './messages.js';
 import { logEvent } from './logging.js';
 import type { NapcatOutgoingMessage } from './transport-protocol.js';
-import { INCOMING_IMAGE_MAX_COUNT } from './incoming-image-contract.js';
+import { INCOMING_IMAGE_MAX_COUNT, INCOMING_STICKER_IMAGE_INDEX_START } from './incoming-image-contract.js';
 import { parseCoreCommand } from './plugins/core/commands.js';
 import type { BridgeCommand, IncomingMessage, Logger, MessageSegment, MessageSender, SendReceipt, Target } from './types.js';
 
@@ -130,6 +130,24 @@ export function imageSources(rawJson: string): string[] {
   return sources;
 }
 
+/** Chat vision accepts downloadable stickers without changing reply eligibility or old image indices. */
+export function incomingImageSources(rawJson: string): Array<{ index: number; source: string; sourceKey?: string }> {
+  const sources: Array<{ index: number; source: string; sourceKey?: string }> = imageSources(rawJson).map((source, index) => ({ index, source }));
+  if (sources.length >= INCOMING_IMAGE_MAX_COUNT) return sources;
+  let event: JsonObject | null;
+  try { event = object(JSON.parse(rawJson)); } catch { return sources; }
+  const segments = parseSegments(event?.message);
+  let stickerIndex = INCOMING_STICKER_IMAGE_INDEX_START;
+  for (const [position, segment] of (segments ?? []).entries()) {
+    if (!['image', 'mface'].includes(segment.type) || !isSticker(segment)) continue;
+    const source = portableImageSource(segment);
+    if (!source) continue;
+    sources.push({ index: stickerIndex++, source, sourceKey: `sticker:s${position}` });
+    if (sources.length >= INCOMING_IMAGE_MAX_COUNT) break;
+  }
+  return sources;
+}
+
 function hasContent(segment: Segment): boolean {
   if (segment.type === 'text') return string(segment.data.text).trim().length > 0;
   return segment.type !== 'at' && segment.type !== 'reply' && !isSticker(segment);
@@ -151,7 +169,10 @@ function segmentText(segment: Segment): string {
   if (type === 'text') return string(data.text);
   if (type === 'at') return `[@${string(data.qq)}]`;
   if (type === 'reply') return `[引用 ${string(data.id ?? data.seq)}]`;
-  if (isSticker(segment)) return `[表情包 ${string(data.summary ?? data.id ?? data.emoji_id ?? data.file)}]`;
+  if (isSticker(segment)) {
+    const detail = string(data.summary ?? data.id ?? data.emoji_id);
+    return detail ? `[表情包 ${detail}]` : '[表情包]';
+  }
   if (type === 'image') return '[图片]';
   if (type === 'forward' || type === 'node') return '[聊天记录]';
   const labels: Record<string, string> = {

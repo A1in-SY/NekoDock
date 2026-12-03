@@ -53,6 +53,34 @@ test('Console snapshots untriggered images before a Worker is online, and messag
   assert.equal(sourceCipher, null, 'download credentials should be discarded after a successful snapshot');
 });
 
+test('sticker prefetch keeps existing photo and forwarded attachment identities on message redelivery', async t => {
+  const f = await fixture(t, async () => new Response(png));
+  const photo = 'https://example.invalid/photo', forwarded = 'https://example.invalid/forwarded', sticker = 'https://example.invalid/sticker';
+  f.db.enqueueNapcatEvent(f.bot.id, event('upgrade-images', photo), 'upgrade-images');
+  const previousPhoto = f.db.images.forMessage(f.bot.id, 'upgrade-images')[0]!;
+  const previousForward = f.db.images.registerForwardSource(f.bot.id, 'upgrade-images', 'forward:s1/n0/s0', forwarded)!;
+  const legacy = new DatabaseSync(f.database);
+  try { legacy.prepare('UPDATE console_incoming_images SET image_index=1 WHERE id=?').run(previousForward.id); }
+  finally { legacy.close(); }
+  assert.equal(previousPhoto.index, 0);
+  assert.equal(f.db.images.get(f.bot.id, previousForward.id).index, 1, 'Legacy forwarded images used the next ordinary image index.');
+  const incoming = { ...event('upgrade-images'), message: [
+    { type: 'image', data: { sub_type: 1, summary: '[动画表情]', url: sticker } },
+    { type: 'image', data: { url: photo } },
+  ] };
+  f.db.images.register(f.bot.id, incoming);
+  f.db.images.register(f.bot.id, incoming);
+  await until(() => f.db.images.forMessage(f.bot.id, 'upgrade-images').filter(image => image.status === 'ready').length === 3);
+  const images = f.db.images.forMessage(f.bot.id, 'upgrade-images');
+  assert.equal(images.length, 3);
+  assert.equal(images.find(image => image.index === 0)!.id, previousPhoto.id);
+  assert.equal(images.find(image => image.index === 1)!.id, previousForward.id);
+  const added = images.find(image => image.index === 64)!;
+  assert.ok(added);
+  assert.equal(added.sourceKey, 'sticker:s0');
+  assert.deepEqual((await f.prefetch.content(f.bot.id, added.id)).bytes, png);
+});
+
 test('encrypted durable downloads recover after Console reconstruction and retain completed snapshots', async t => {
   const root = await mkdtemp(join(tmpdir(), 'nekodock-image-recover-'));
   t.after(() => rm(root, { recursive: true, force: true }));

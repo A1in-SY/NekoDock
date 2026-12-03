@@ -170,14 +170,18 @@ test('caller cancellation propagates during incoming downloads instead of becomi
   await assert.rejects(prepareIncomingImages([], options, abort.signal), error => error === reason);
 });
 
-test('incoming ignores stickers and NapCat-local image paths', async t => {
+test('incoming prepares downloadable stickers while ignoring NapCat-local image paths', async t => {
   const { options } = await fixture(t);
   const incoming = message('1');
   incoming.rawJson = JSON.stringify({ message: [
     { type: 'image', data: { file: '/tmp/should-not-read.png' } },
     { type: 'image', data: { sub_type: 1, file: `base64://${png.toString('base64')}` } },
+    { type: 'mface', data: { file: `base64://${png.toString('base64')}` } },
   ] });
-  assert.deepEqual(await prepareIncomingImages([incoming], options, controller().signal), { files: [], byMessageId: new Map() });
+  const prepared = await prepareIncomingImages([incoming], options, controller().signal);
+  assert.equal(prepared.files.length, 1);
+  assert.deepEqual(await readFile(prepared.files[0]!), png);
+  assert.deepEqual(prepared.byMessageId.get('1'), [{path:prepared.files[0]}, {path:prepared.files[0]}]);
 });
 
 test('prepared local reply snapshots relative or absolute workspace files', async t => {

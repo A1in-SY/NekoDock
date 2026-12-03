@@ -5,9 +5,9 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as yieldToEventLoop, setTimeout as delay } from 'node:timers/promises';
 import { cacheImage, imageExtension, readIncomingImage, type ImageOptions } from './images.js';
-import type { CachedIncomingImage, IncomingImageDescriptor, IncomingImageRemote, PreparedIncomingImages } from './incoming-image-contract.js';
+import { INCOMING_IMAGE_MAX_COUNT, type CachedIncomingImage, type IncomingImageDescriptor, type IncomingImageRemote, type PreparedIncomingImages } from './incoming-image-contract.js';
 import { fingerprint, logEvent } from './logging.js';
-import { imageSources } from './napcat.js';
+import { incomingImageSources } from './napcat.js';
 import type { IncomingMessage, Logger, StoredMessage } from './types.js';
 
 interface ImageRow {
@@ -105,13 +105,18 @@ export class WorkerIncomingImages {
   register(message: IncomingMessage | StoredMessage, descriptors?: IncomingImageDescriptor[]): void {
     if (this.closed || message.command) return;
     const now = Date.now();
-    const sources = imageSources(message.rawJson);
+    // Console's manifest is authoritative, including its per-message limit and old forwarded attachments.
+    const sources = this.options.remote || descriptors !== undefined ? [] : incomingImageSources(message.rawJson);
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const [index, source] of sources.entries()) {
+      let messageCount = Number(this.db.prepare('SELECT COUNT(*) AS n FROM incoming_image_cache WHERE message_id=? AND source_plugin IS NULL').get(message.messageId)!.n);
+      for (const { index, source, sourceKey } of sources) {
+        if (this.db.prepare('SELECT 1 FROM incoming_image_cache WHERE message_id=? AND image_index=?').get(message.messageId, index)) continue;
+        if (messageCount >= INCOMING_IMAGE_MAX_COUNT) break;
         this.db.prepare(`INSERT OR IGNORE INTO incoming_image_cache
-          (id,message_id,image_index,source,status,created_at,last_access_at,managed) VALUES(?,?,?,?,?,?,?,?)`)
-          .run(randomUUID(), message.messageId, index, source, 'pending', now, now, descriptors === undefined ? 0 : 1);
+          (id,message_id,image_index,source_key,source,status,created_at,last_access_at,managed) VALUES(?,?,?,?,?,?,?,?,?)`)
+          .run(randomUUID(), message.messageId, index, sourceKey ?? null, source, 'pending', now, now, descriptors === undefined ? 0 : 1);
+        messageCount++;
       }
       for (const descriptor of descriptors ?? []) {
         if (descriptor.messageId === message.messageId) this.importDescriptor(descriptor);
@@ -213,7 +218,7 @@ export class WorkerIncomingImages {
       do {
         workSignal.throwIfAborted();
         this.pump();
-        if (!ids.some(id => this.rows(id).some(row => row.status === 'pending'))) break;
+        if (!this.syncing && !ids.some(id => this.rows(id).some(row => row.status === 'pending'))) break;
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         await delay(Math.min(20, remaining), undefined, { signal: workSignal });
@@ -486,7 +491,7 @@ export class WorkerIncomingImages {
   }
   private row(id: string): ImageRow | undefined { return this.db.prepare('SELECT * FROM incoming_image_cache WHERE id=?').get(id) as unknown as ImageRow | undefined; }
   private publicImage(row: ImageRow): CachedIncomingImage {
-    return { attachmentId: row.remote_id ?? row.id, status: row.status,
+    return { attachmentId: row.remote_id ?? row.id, imageIndex: row.image_index, status: row.status,
       ...(row.source_key ? { sourceKey: row.source_key } : {}),
       ...(row.status === 'ready' && row.path ? { path: row.path } : {}), ...(row.error ? { error: row.error } : {}),
       ...(row.source_plugin&&row.plugin_asset_id?{origin:'plugin' as const,pluginId:row.source_plugin,assetId:row.plugin_asset_id}:{}) };

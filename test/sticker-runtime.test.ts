@@ -14,7 +14,7 @@ import { createPiTools } from '../src/pi-tools.js';
 import { validateReplyRequest } from '../src/reply-contract.js';
 import { prepareReplyParts } from '../src/reply-delivery.js';
 import { handleIncomingEvent } from '../src/incoming.js';
-import { imageSources } from '../src/napcat.js';
+import { imageSources, incomingImageSources } from '../src/napcat.js';
 import { decodeModelCall, respond, type ModelCall } from './fixtures/pi-e2e.js';
 import type { MessageSender, PendingBatch, RecallResult } from '../src/types.js';
 
@@ -143,13 +143,14 @@ test('stopping a sticker reply waits for its ACK and cancels queued parts; uncon
   await delay(20);assert.equal(sends,2);
 });
 
-test('pure incoming stickers are stored for preview without random sampling, Jev or ordinary vision', t=>{
+test('pure incoming stickers remain background context without random sampling or Jev', t=>{
   const store=new BridgeStore(':memory:',{type:'group',id:'1001'});t.after(()=>store.close());let judged=0,sampled=0;
   const event={post_type:'message',message_type:'group',group_id:'1001',self_id:'999',user_id:'101',message_id:'sticker-in',time:1,message:[{type:'image',data:{sub_type:1,url:'https://gchat.qpic.cn/synthetic.gif'}}]};
   handleIncomingEvent(event,{target:{type:'group',id:'1001'},randomReplyProbability:1,random:()=>{sampled++;return 0;},store,processor:{notify(){}},sender:{async sendText(){}},logger,signal:new AbortController().signal,replyDecision:{enqueue(){judged++;}}});
   assert.equal(judged,0);assert.equal(sampled,0);assert.equal(store.peekPendingBatch(),null);
   assert.equal(store.recorder.pending().find(item=>item.type==='message.received')!.payload.hasSticker,true);
   assert.deepEqual(imageSources(JSON.stringify(event)),[]);
+  assert.deepEqual(incomingImageSources(JSON.stringify(event)),[{index:64,source:'https://gchat.qpic.cn/synthetic.gif',sourceKey:'sticker:s0'}]);
 });
 
 test('chat collection rejects historical and non-trigger request messages before contacting Console', { timeout: 20000 }, async t => {

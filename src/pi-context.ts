@@ -71,6 +71,7 @@ export function contextMessage(message: ChatContextMessage, historical = false):
     ...(message.sequence !== undefined ? { sequence: message.sequence } : {}),
     ...(message.assets?.length ? { assets: message.assets, images: message.assets.filter(asset => asset.type === 'image'&&asset.modelInput!==false).map(asset => ({
       attachmentId: asset.id, status: asset.status ?? 'ready', ...(asset.path ? { path: asset.path } : {}), ...(asset.error ? { error: asset.error } : {}),
+      ...(asset.imageIndex !== undefined ? { imageIndex: asset.imageIndex } : {}),
       ...(asset.origin==='plugin'?{origin:asset.origin,pluginId:asset.pluginId,assetId:asset.pluginAssetId}:{}),
     })) } : {}),
     ...(message.contents?.length ? { contents: message.contents } : {}),

@@ -133,12 +133,25 @@ export async function resolveForwardContents(event: unknown, options: ResolveFor
             const selected = truncated ? Buffer.from(text).subarray(0, Math.max(0, remaining)).toString('utf8') : text;
             if (selected && !append(node, { type: 'text', text: selected })) { fail(target, '转发内容达到大小上限，后续内容未展开'); break; }
             if (truncated) { exhausted = true; fail(target, '转发内容达到大小上限，后续内容未展开'); break; }
-          } else if (segment.type === 'image') {
-            effective = true; hasImage = true;
+          } else if (segment.type === 'image' || segment.type === 'mface') {
+            effective = true;
+            if (segment.type === 'image') hasImage = true;
             const source = portableImageSource(segment);
             if (isSticker(segment)) {
-              options.observer?.image(sourceKey, source ?? undefined);
-              append(node, { type: 'media', kind: 'sticker', text: bounded(segment.data.summary, 200) ?? '[表情包]' }); continue;
+              const room = bytes(contents) <= FORWARD_LIMITS.bytes - 3000;
+              const assetId = source && room ? options.image(sourceKey, source) : null;
+              // mface did not participate in inspection sampling; keep that policy.
+              if (segment.type === 'image') options.observer?.image(sourceKey, source ?? undefined, assetId ?? undefined);
+              if (!append(node, { type: 'media', kind: 'sticker', text: bounded(segment.data.summary, 200) ?? '[表情包]' })) {
+                fail(target, '转发内容达到大小上限，后续内容未展开'); break;
+              }
+              if (source) {
+                if (!room) { exhausted = true; fail(target, '转发内容达到大小上限，后续内容未展开'); break; }
+                append(node, assetId ? { type: 'image', assetId, sourceKey }
+                  : { type: 'media', kind: 'sticker', text: '表情包图片数量达到上限，未读取' });
+                if (!assetId) target.status = 'partial';
+              }
+              continue;
             }
             if (bytes(contents) > FORWARD_LIMITS.bytes - 2400) { exhausted = true; fail(target, '转发内容达到大小上限，后续内容未展开'); break; }
             const assetId = source ? options.image(sourceKey, source) : null;

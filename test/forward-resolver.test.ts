@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FORWARD_LIMITS, isForwardSnapshot, type ForwardContent } from '../src/forward-contract.js';
 import { pendingForwardContents, resolveForwardContents } from '../src/forward-resolver.js';
+import { ForwardInspectionCollector } from '../src/forward-inspection.js';
 import { normalizeMessage } from '../src/napcat.js';
 
 const text = (value: string) => ({type: 'text', data: {text: value}});
@@ -98,6 +99,57 @@ test('images without portable sources and stickers keep useful placeholders', as
   assert.equal(contents[0]!.status, 'partial');
   assert.match(JSON.stringify(contents), /图片来源不可用/);
   assert.match(JSON.stringify(contents), /smile/);
+  valid(contents);
+});
+
+test('forwarded custom and marketplace stickers expose images with their semantic labels', async () => {
+  const calls: Array<[string, string]> = [];
+  const observer = new ForwardInspectionCollector(4);
+  const contents = await resolveForwardContents(event(forward('root', [message(
+    {type: 'image', data: {sub_type: 1, summary: '惊讶', url: 'https://example.invalid/custom.gif?token=private'}},
+    {type: 'mface', data: {summary: '捂脸', url: '', file: 'https://example.invalid/market.webp?auth=private'}},
+    {type: 'image', data: {url: 'https://example.invalid/photo.jpg'}},
+  )])), {
+    signal: new AbortController().signal, deadline: Date.now() + 1000, fetch: async () => { throw Error(); }, observer,
+    image: (key, source) => {calls.push([key, source]); return `asset-${calls.length}`;},
+  });
+  assert.deepEqual(calls, [
+    ['forward:s0/n0/s0', 'https://example.invalid/custom.gif?token=private'],
+    ['forward:s0/n0/s1', 'https://example.invalid/market.webp?auth=private'],
+    ['forward:s0/n0/s2', 'https://example.invalid/photo.jpg'],
+  ]);
+  assert.deepEqual(contents[0]!.nodes[0]!.segments, [
+    {type: 'media', kind: 'sticker', text: '惊讶'},
+    {type: 'image', assetId: 'asset-1', sourceKey: 'forward:s0/n0/s0'},
+    {type: 'media', kind: 'sticker', text: '捂脸'},
+    {type: 'image', assetId: 'asset-2', sourceKey: 'forward:s0/n0/s1'},
+    {type: 'image', assetId: 'asset-3', sourceKey: 'forward:s0/n0/s2'},
+  ]);
+  assert.equal(contents[0]!.status, 'ready');
+  assert.doesNotMatch(JSON.stringify(contents), /token=|auth=|https:/);
+  const inspection = observer.summary();
+  assert.equal(inspection.messageCount, 1);
+  assert.equal(inspection.imageMessageCount, 1);
+  assert.equal(inspection.imageCount, 2);
+  assert.deepEqual(inspection.samples.map(sample => sample.attachmentId), ['asset-1', 'asset-3']);
+  valid(contents);
+});
+
+test('unavailable forwarded stickers retain labels and report exhausted image capacity', async () => {
+  const sources: string[] = [];
+  const contents = await resolveForwardContents(event(forward('root', [message(
+    {type: 'image', data: {sub_type: 1, summary: '无来源', file: '/napcat/private.gif'}},
+    {type: 'mface', data: {summary: '满了', url: 'https://example.invalid/market.gif'}},
+  )])), {
+    signal: new AbortController().signal, deadline: Date.now() + 1000, fetch: async () => { throw Error(); },
+    image: (_key, source) => {sources.push(source); return null;},
+  });
+  assert.deepEqual(sources, ['https://example.invalid/market.gif']);
+  assert.equal(contents[0]!.status, 'partial');
+  assert.equal(contents[0]!.nodes[0]!.segments.some(segment => segment.type === 'image'), false);
+  assert.match(JSON.stringify(contents), /无来源/);
+  assert.match(JSON.stringify(contents), /满了/);
+  assert.match(JSON.stringify(contents), /数量达到上限/);
   valid(contents);
 });
 

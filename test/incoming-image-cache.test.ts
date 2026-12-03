@@ -106,6 +106,19 @@ test('Console descriptors arriving before the text message retain stable attachm
   assert.equal(remote.contentReads(), 1);
 });
 
+test('managed manifests preserve the image limit without inventing sticker tasks omitted by Console', async t => {
+  const remote = remoteFixture({async list(){return [];}});
+  const {cache} = await fixture(t, {remote:remote.remote});
+  const incoming = message();
+  incoming.rawJson = JSON.stringify({message:[{type:'mface',data:{url:'https://image.invalid/sticker.gif'}},{type:'forward',data:{id:'old-forward'}}]});
+  const descriptors = Array.from({length:64},(_,index)=>({...remote.descriptor,id:`forward-${index}`,index,sourceKey:`0/0/${index}/0`,status:'pending' as const}));
+  cache.register(incoming,descriptors);
+  cache.register(incoming,descriptors);
+  assert.equal(cache.lookup('1').length,64);
+  assert.deepEqual(cache.lookup('1').map(image=>image.attachmentId),descriptors.map(image=>image.id));
+  assert.ok(cache.lookup('1').every(image=>!image.sourceKey?.startsWith('sticker:')));
+});
+
 test('nested forwarded images retain their Console asset identity and source position after restart',async t=>{
   const remote=remoteFixture();
   remote.descriptor.sourceKey='0/1/2/0/3';
@@ -236,7 +249,7 @@ test('pending media use a single batch wait budget and caller cancellation still
   } });
   cache.start();
   const images = message('1', ['https://image.invalid/a', 'https://image.invalid/b', 'https://image.invalid/c']);
-  cache.register(images, []);
+  cache.register(images, Array.from({length:3}, (_,index)=>({id:`pending-${index}`,messageId:'1',index,status:'pending' as const})));
   const started = Date.now();
   const result = await cache.prepare([images], signal());
   assert.equal(result.files.length, 0);

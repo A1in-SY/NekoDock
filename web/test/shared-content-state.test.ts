@@ -90,6 +90,20 @@ test('plugin source images are not duplicated through the ordinary incoming imag
   assert.deepEqual(nativeIncomingImages(undefined),[]);
 });
 
+test('cached sticker images stay in the sticker preview controls rather than ordinary attachments', () => {
+  const native = { attachmentId: 'photo', status: 'ready', path: '/data/workspace/.qq-images/photo.png' };
+  const stickers = ['pending', 'ready', 'failed'].map((status, index) => ({
+    attachmentId: `sticker-${index}`, sourceKey: `sticker:s${index}`, status,
+    ...(status === 'ready' ? { path: '/data/workspace/.qq-images/sticker.gif' } : {}),
+  }));
+  const forwarded = { attachmentId: 'forward-photo', sourceKey: 'forward:s3/n0/s0', status: 'ready' };
+  const plugin = { attachmentId: 'plugin-photo', origin: 'plugin', status: 'ready' };
+  const contents = [{ type: 'forward', nodes: [{ segments: [{ type: 'image', assetId: forwarded.attachmentId }] }] }];
+  assert.deepEqual(nativeIncomingImages([native, ...stickers, forwarded, plugin], contents), [native]);
+  assert.deepEqual(nativeIncomingImages(stickers), []);
+  assert.equal(stickers[1]!.path, '/data/workspace/.qq-images/sticker.gif', 'Filtering presentation must preserve the cached original.');
+});
+
 test('nested forwarded images stay at their source node without duplicating outer attachments', () => {
   const contents = [{ type: 'forward', status: 'partial', nodes: [{ segments: [
     { type: 'image', assetId: 'forward-first' },

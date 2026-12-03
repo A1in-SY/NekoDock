@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { imageSources } from './napcat.js';
+import { incomingImageSources } from './napcat.js';
 import type { Logger, StoredMessage } from './types.js';
 import { fingerprint, logEvent } from './logging.js';
 
@@ -172,7 +172,7 @@ export async function readIncomingImage(source: string, options: ImageOptions, s
   return bytes;
 }
 
-/** Fetch portable ordinary images and leave readable files for the running CLI. */
+/** Fetch portable chat images and stickers and leave readable files for the running CLI. */
 export async function prepareIncomingImages(
   messages: StoredMessage[], options: ImageOptions, signal: AbortSignal,
 ): Promise<{ files: string[]; byMessageId: Map<string, IncomingImage[]> }> {
@@ -182,7 +182,7 @@ export async function prepareIncomingImages(
   const files = new Set<string>();
   for (const message of messages) {
     const images: IncomingImage[] = [];
-    for (const source of imageSources(message.rawJson)) {
+    for (const { source } of incomingImageSources(message.rawJson)) {
       signal.throwIfAborted();
       const started = Date.now();
       const metadata = { message_ref: fingerprint(message.messageId), image_index: images.length,

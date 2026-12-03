@@ -22,8 +22,10 @@ export async function recoverIncomingImages(session: string, signal: AbortSignal
         if (!Array.isArray(input?.messages)) continue;
         for (const message of input.messages) {
           if (typeof message?.messageId !== 'string' || !Array.isArray(message.images)) continue;
-          for (const [index, image] of message.images.entries()) {
+          for (const [position, image] of message.images.entries()) {
             if(image?.origin==='plugin'||typeof image?.attachmentId==='string'&&image.attachmentId.startsWith('plugin:'))continue;
+            const index = image?.imageIndex === undefined ? position : image.imageIndex;
+            if (!Number.isSafeInteger(index) || index < 0 || index > 1000) continue;
             if (typeof image?.path === 'string' && await adopt(message.messageId, index, image.path, signal)) restored++;
           }
         }

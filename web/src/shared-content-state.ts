@@ -129,6 +129,7 @@ export function nativeIncomingImages(value: unknown, contents?: unknown): unknow
   const forwarded = forwardImageAssetIds(contents);
   return Array.isArray(value) ? value.filter(image => {
     const asset = record(image);
-    return asset.origin !== 'plugin' && !forwarded.has(String(asset.attachmentId));
+    return asset.origin !== 'plugin' && !(typeof asset.sourceKey === 'string' && asset.sourceKey.startsWith('sticker:'))
+      && !forwarded.has(String(asset.attachmentId));
   }) : [];
 }
