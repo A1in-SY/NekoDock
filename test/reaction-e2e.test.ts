@@ -31,6 +31,44 @@ test('managed reaction-only model tool round and inbound state sync stay text-si
   assert.equal(f.read('1001',db=>Number(db.prepare('SELECT COUNT(*) n FROM messages').get()!.n)),1);await f.stop(worker);
 });
 
+test('managed question reactions normalize aliases and both glyphs for add and remove while rejecting the old ID', {timeout:30000},async t=>{
+  const cases=[{emoji:'question'},{emoji:'❓'},{emoji:'❔'},{emoji:'10067',invalid:true}];
+  const f=await piFixture(t,(call,response)=>{
+    const messageId=call.replyTargetMessageIds[0]!;
+    const current=cases[Number(messageId.slice('question-'.length))]!;
+    assert.ok(current);
+    if(current.invalid){
+      if(!call.results.length)respond(call,response,[{name:'react_message',arguments:{messageId,emoji:current.emoji}}]);
+      else {assert.match(String(call.results.at(-1)!.output),/Unsupported reaction emoji/);respond(call,response,'');}
+      return;
+    }
+    if(call.results.length){
+      const result=JSON.parse(String(call.results.at(-1)!.output));
+      assert.equal(result.status,'sent');
+      assert.equal(result.emojiId,'10068');
+      assert.equal(result.action,call.results.length===1?'add':'remove');
+    }
+    if(call.results.length===2){respond(call,response,'');return;}
+    respond(call,response,[{name:'react_message',arguments:{messageId,emoji:current.emoji,action:call.results.length?'remove':'add'}}]);
+  });
+  const dir=await mkdtemp(join(tmpdir(),'nekodock-question-reaction-console-'));
+  const app=await createConsole({dataDir:dir,timers:false,staticDir:'/nonexistent',docker:new DockerClient({socketPath:'unused',image:'unused',network:'unused',consoleUrl:'unused'})});
+  t.after(async()=>{await app.app.close();await rm(dir,{recursive:true,force:true});});await app.app.listen({host:bindHost,port:0});
+  const connection=app.db.createNapcatConnection({name:'Synthetic',wsUrl:f.localWsUrl});
+  const bot=app.db.createBot({name:'Synthetic question reaction',targetType:'group',targetId:'1001',connectionId:connection.id,config:{model:'synthetic-chat',baseUrl:f.modelUrl,memoryEnabled:false,reactionEnabled:true,voiceEnabled:false,allowCommands:false,allowFileWrites:false}});
+  app.db.setDesiredState(bot.id,'running');app.db.setRuntime(bot.id,{state:'starting'});await app.gateway.reconcile();await f.waitFor(()=>app.gateway.getConnectionStatus(connection.id).online,'mock ready');
+  const worker=await f.start('1001',{CONSOLE_URL:`http://${requestHost}:${(app.app.server.address() as AddressInfo).port}`,BOT_INSTANCE_ID:bot.id,WORKER_TOKEN:bot.workerToken});
+  await f.waitFor(()=>app.gateway.getBotStatus(bot.id).channelConnected,'worker connected');
+  for(const [index,current] of cases.entries()){
+    f.send(`question-${index}`,`Synthetic ${current.emoji} reaction request`);
+    await f.waitFor(()=>f.complete(index+1),`question reaction ${current.emoji} completes`);
+  }
+  assert.deepEqual(f.outgoing.map(message=>({action:message.action,params:message.params})),cases.slice(0,3).flatMap((_current,index)=>[true,false].map(set=>({
+    action:'set_msg_emoji_like',params:{message_id:`question-${index}`,emoji_id:'10068',set},
+  }))));
+  await f.stop(worker);
+});
+
 test('Jev middle interval exposes only one reaction tool and cooldown suppresses a second lightweight turn',{timeout:30000},async t=>{
   const f=await piFixture(t,(call,response)=>{
     assert.deepEqual(call.body.tools.map((tool:{name:string})=>tool.name),['react_message']);

@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {normalizeReactionEmoji,parseReactionNotice} from '../src/reaction-contract.js';
+import {normalizeReactionEmoji,parseReactionNotice,reactionLabel} from '../src/reaction-contract.js';
 import {BridgeStore} from '../src/store.js';
 import {Processor} from '../src/processor.js';
 import {createPiTools} from '../src/pi-tools.js';
@@ -21,6 +21,12 @@ test('reaction whitelist accepts basic Unicode, aliases and native IDs while rej
   assert.equal(normalizeReactionEmoji('👍').emojiId,'128077');assert.equal(normalizeReactionEmoji('❤️').emojiId,'10084');
   assert.equal(normalizeReactionEmoji('thumbs_up').emojiId,'128077');assert.equal(normalizeReactionEmoji('76').emojiId,'76');assert.equal(normalizeReactionEmoji('doge').emojiId,'179');
   for(const value of ['999999','👨‍👩‍👧','👍🏽','👍️️','<svg>',''])assert.throws(()=>normalizeReactionEmoji(value),/Unsupported/);
+});
+test('question reactions normalize to the QQ-supported ID while legacy history keeps its original label',()=>{
+  for(const input of ['question','❓','❓️','❔','❔️','10068'])assert.deepEqual(normalizeReactionEmoji(input),{emojiId:'10068',emoji:'❔'});
+  assert.throws(()=>normalizeReactionEmoji('10067'),/Unsupported/);
+  assert.equal(reactionLabel('10068'),'❔');
+  assert.equal(reactionLabel('10067'),'❓');
 });
 test('private settings project no reaction access and Jev threshold / action bounds validate',()=>{
   const config=validateSettings({reactionEnabled:true,reactionJevEnabled:true});

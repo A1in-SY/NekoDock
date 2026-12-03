@@ -1,7 +1,7 @@
 /** Only verified basic emoji are accepted; compound emoji and invented IDs are rejected. */
 const entries = [
   ['thumbs_up','👍','128077'],['laugh','😂','128514'],['heart','❤','10084'],['ok','👌','128076'],
-  ['question','❓','10067'],['sob','😭','128557'],['fire','🔥','128293'],['smile','😄','128516'],
+  ['question','❔','10068'],['sob','😭','128557'],['fire','🔥','128293'],['smile','😄','128516'],
   ['joy','🤣','129315'],['eyes','👀','128064'],['pray','🙏','128591'],['clap','👏','128079'],
   ['sad','😢','128546'],['thinking','🤔','129300'],['doge','doge','179'],
   ['qq_thumbsup','赞','76'],['qq_heart','爱心','66'],['qq_ok','OK','124'],['meow','喵喵','307'],
@@ -13,12 +13,15 @@ export interface ReactionNotice {messageId:string;userId:string;selfId:string;ti
 export function normalizeReactionEmoji(input:unknown):{emojiId:string;emoji:string} {
   if(typeof input!=='string'||!input.trim()||input.length>64)throw new Error('Unsupported reaction emoji. Use a common basic emoji, a documented alias, or a whitelisted emoji ID.');
   const raw=input.trim();
-  const normalized=raw.endsWith('\ufe0f')&&[...raw].length===2?raw.slice(0,-1):raw;
+  const basic=raw.endsWith('\ufe0f')&&[...raw].length===2?raw.slice(0,-1):raw;
+  // QQ's documented reaction question mark is U+2754, rather than U+2753.
+  const normalized=basic==='❓'?'❔':basic;
+  if(normalized==='10067')throw new Error('Unsupported reaction emoji ID 10067. Use question, ❔, or 10068.');
   const entry=entries.find(([alias,emoji,id])=>normalized===alias||normalized===emoji||normalized===id);
   if(!entry)throw new Error('Unsupported reaction emoji. Supported aliases: '+entries.map(item=>item[0]).join(', ')+'. Compound emoji are unsupported.');
   return {emojiId:entry[2],emoji:entry[1]};
 }
-export function reactionLabel(id:string):string{return entries.find(item=>item[2]===id)?.[1]??id;}
+export function reactionLabel(id:string):string{return id==='10067'?'❓':entries.find(item=>item[2]===id)?.[1]??id;}
 export function validateReactionRequest(input:unknown):Required<ReactionRequest> {
   if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Reaction request must be an object.');
   const value=input as Record<string,unknown>;
