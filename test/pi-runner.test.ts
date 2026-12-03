@@ -10,8 +10,77 @@ import { createPiTools, shellEnvironment, workspacePath } from '../src/pi-tools.
 import type { PendingBatch, ReplyToolRequest, RunObservation } from '../src/types.js';
 import { decodeModelCall, respond } from './fixtures/pi-e2e.js';
 import { assertModelImage, largeModelImage } from './fixtures/model-image.js';
+import type { ContextSnapshot } from '../src/context-inspector-contract.js';
 
 const batch = (text = 'hello', replyAllowed = true): PendingBatch => ({ throughSeq: 1, messages: [{ seq: 1, messageId: 'm1', senderId: '123', senderName: 'A', time: 123, text, replyTo: null, trigger: replyAllowed, rawJson: '{}' }], replyAllowed, replies: null, nextReplyIndex: 0 });
+
+test('Context Inspector captures every real provider request and previews without model calls or session writes', async () => {
+  const snapshots: ContextSnapshot[] = [];
+  const f = await fixture((_input,response,count)=>completion(response,count===1
+    ? [{name:'send_message',arguments:{messages:[{type:'text',text:'Observed answer.'}]}}] : 'finished'),
+    {configRevision:7,onContextSnapshot:snapshot=>{snapshots.push(snapshot);}});
+  try {
+    const preview=await f.runner.previewPrompt({taskManagement:false});
+    assert.equal(f.requests.length,0);assert.equal(f.session,null);assert.equal(preview.configRevision,7);
+    assert.equal(preview.permissions.allowCommands,false);
+    assert.ok(preview.tools.some(tool=>tool.name==='send_message'));
+    const input={...batch(),runId:'observed-chat-run'};await f.run(input);
+    assert.equal(snapshots.length,2);assert.deepEqual(snapshots.map(snapshot=>snapshot.requestIndex),[1,2]);
+    for(const [index,snapshot] of snapshots.entries()) {
+      assert.equal(snapshot.runId,'observed-chat-run');assert.equal(snapshot.configRevision,7);assert.equal(snapshot.status,'completed');
+      assert.deepEqual(snapshot.providerPayload,f.requests[index]);
+      const system=f.requests[index]!.messages.filter((message:any)=>message.role==='system').map((message:any)=>message.content).join('\n');
+      assert.equal(snapshot.systemPrompt,system);assert.equal(snapshot.systemPrompt,preview.systemPrompt);
+      assert.deepEqual(snapshot.tools.map(tool=>tool.name),f.requests[index]!.tools.map((tool:any)=>tool.function.name));
+      assert.equal(snapshot.inputTokens,100);assert.equal(snapshot.cachedInputTokens,40);assert.equal(snapshot.outputTokens,10);
+      assert.equal(snapshot.cacheHitRate,.4);assert.ok(snapshot.messages.some(message=>message.source==='new_input'));
+      assert.equal(snapshot.sections.map(section=>section.text).join(''),snapshot.systemPrompt);
+    }
+    assert.equal(snapshots[1]!.messages.at(-1)!.role,'toolResult');
+    const disk=await readFile(f.session!,'utf8');assert.doesNotMatch(disk,/context-snapshot|providerPayload|observed-chat-run/);
+  } finally {await f.close();}
+});
+
+test('Context Inspector failures are isolated from real tool execution and replies', async () => {
+  const f=await fixture((_input,response,count)=>completion(response,count===1
+    ?[{name:'send_message',arguments:{messages:[{type:'text',text:'Reply survives inspection failure.'}]}}]:'done'),
+    {onContextSnapshot:()=>{throw new Error('Synthetic inspection sink failure.');},
+      inspectionRequestIndex:()=>{throw new Error('Synthetic inspection index lookup failure.');}});
+  try {await f.run();assert.equal(f.calls.length,1);assert.ok(f.logs.some(log=>log.includes('context.inspection.failed')));}
+  finally {await f.close();}
+});
+
+test('Context Inspector preserves Responses wire input and reasoning settings', async () => {
+  const f=await fixture((input,response,count)=>respond(decodeModelCall('/v1/responses',undefined,input),response,count===1
+    ? [{name:'send_message',arguments:{messages:[{type:'text',text:'Responses inspection reply.'}]}}] : 'finished'),
+    {api:'openai-responses',supportsReasoning:true,reasoning:'high'});
+  try {
+    await f.run({...batch(),runId:'responses-inspection'});
+    assert.equal(f.snapshots.length,2);
+    for(const [index,snapshot] of f.snapshots.entries()) {
+      assert.deepEqual(snapshot.providerPayload,f.requests[index]);assert.equal(snapshot.thinkingLevel,'high');
+      assert.equal(snapshot.runId,'responses-inspection');
+    }
+    const result=f.snapshots[1]!.messages.find(message=>message.role==='toolResult');
+    assert.ok(result?.toolCallId);assert.equal(result.toolName,'send_message');assert.equal(result.isError,false);
+  } finally {await f.close();}
+});
+
+test('Context Inspector preserves transient memory only in detached observations and scrubs configured secrets', async () => {
+  const snapshots:ContextSnapshot[]=[];
+  const f=await fixture((_input,response,count)=>completion(response,count===1
+    ?[{name:'send_message',arguments:{messages:[{type:'text',text:'Memory aware answer.'}]}}]:'done'),{
+    onContextSnapshot:snapshot=>{snapshots.push(snapshot);},presentationSecrets:['synthetic-private-credential'],
+    recallInspection:async()=>({bundle:{coreProfiles:[{content:'Synthetic profile.'}],items:[]},inspection:{query:'synthetic-private-credential',recallTokens:400}}),
+  });
+  try {
+    await f.run();assert.equal(snapshots.length,2);
+    assert.equal(snapshots[0]!.memory?.query,'[redacted]');assert.ok(snapshots[0]!.memory?.injected);
+    assert.ok(snapshots[0]!.messages.some(message=>message.source==='temporary_memory'));
+    const disk=await readFile(f.session!,'utf8');assert.doesNotMatch(disk,/Synthetic profile|recalledMemory|synthetic-private-credential/);
+    assert.match(JSON.stringify(f.requests[0]),/Synthetic profile/);
+  } finally {await f.close();}
+});
 
 test('Pi task management validates the current requesting message and returns a persisted receipt',async()=>{
  const changes:unknown[]=[];
@@ -64,6 +133,11 @@ test('Pi scheduled execution uses a fresh session and preserves state/send effec
   await assert.rejects(f.runner.runScheduled(input,{send:async()=>{sent++;return {accepted:true};},saveState:async(data)=>{saved=data;return {version:1,data,updatedAt:Date.now(),sourceRunId:'scheduled-run'};}},new AbortController().signal),/PI_EXECUTION_FAILED/);
   assert.deepEqual(saved,{observation:'verified checkpoint'});assert.equal(sent,1);assert.equal(f.session,mainSession);
   assert.doesNotMatch(JSON.stringify(f.requests[2]!.messages.filter((message:any)=>message.role!=='system')),/ordinary chat/);
+  const scheduled=f.snapshots.filter(snapshot=>snapshot.operation==='scheduled');
+  assert.deepEqual(scheduled.map(snapshot=>snapshot.requestIndex),[1,2,3]);
+  assert.ok(scheduled.every(snapshot=>snapshot.runId==='scheduled-run'));
+  assert.equal(scheduled.at(-1)!.status,'failed');
+  assert.deepEqual(scheduled[0]!.providerPayload,f.requests[2]);
   const names=f.requests[2]!.tools.map((tool:any)=>tool.function.name);assert.ok(names.includes('save_task_state'));assert.ok(!names.includes('create_scheduled_task'));
   await f.run(batch('follow-up'));assert.doesNotMatch(await readFile(mainSession!,'utf8'),/scheduled-only-instruction|verified checkpoint/);
  }finally{await f.close();}
@@ -87,7 +161,7 @@ function completion(response: ServerResponse, content: string | Array<{ name: st
 async function fixture(handler: (request: Request, response: ServerResponse, count: number) => void | Promise<void>, overrides: Partial<PiRunnerOptions> = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'pi-runner-')); const workspace = join(dir, 'workspace'); const home = join(dir, 'pi');
   await mkdir(workspace); await mkdir(home);
-  const requests: Request[] = []; const logs: string[] = [];
+  const requests: Request[] = []; const logs: string[] = []; const snapshots:ContextSnapshot[]=[];
   const server = createServer((request, response) => { void (async () => {
     let data = ''; for await (const chunk of request) data += String(chunk);
     const input = JSON.parse(data) as Request; requests.push(input); await handler(input, response, requests.length);
@@ -97,10 +171,10 @@ async function fixture(handler: (request: Request, response: ServerResponse, cou
   const options: PiRunnerOptions = { home, workspace, timeoutMs: 15_000, logger: { info: message => logs.push(message), warn: message => logs.push(message), error: message => logs.push(message) },
     model: 'test-model', baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'test-secret-key', reasoning: 'off',
     contextWindow: 200_000, compactLimit: 160_000, maxOutputTokens: 10_000, supportsImages: true, supportsReasoning: false,
-    allowCommands: false, allowFileWrites: false, persona: 'You are Test Persona.', targetType: 'group', webSearch: { provider: 'none' }, ...overrides };
+    allowCommands: false, allowFileWrites: false, persona: 'You are Test Persona.', targetType: 'group', webSearch: { provider: 'none' }, onContextSnapshot:snapshot=>{snapshots.push(snapshot);}, ...overrides };
   const calls: ReplyToolRequest[] = []; const events: RunObservation[] = []; let session: string | null = null;
   const runner = new PiRunner(options);
-  return { dir, workspace, home, options, requests, logs, calls, events, runner, get session() { return session; },
+  return { dir, workspace, home, options, requests, logs, calls, events, snapshots, runner, get session() { return session; },
     run: (input = batch(), signal = new AbortController().signal) => runner.run(input, session, id => { session = id; }, signal,
       { send: async request => { assert.ok(session, 'Persist the session reference before accepting the first reply'); await access(session); calls.push(request); return { accepted: true }; } }, event => events.push(event)),
     close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, { recursive: true, force: true }); } };
@@ -215,7 +289,7 @@ test('Pi does not retry HTTP errors or output length stops', async t => {
     try { await assert.rejects(f.run(), error => {
       assert.match((error as Error).message, /PI_EXECUTION_FAILED/);
       assert.equal((error as {modelFailure?:boolean}).modelFailure === true, failure !== 'length'); return true;
-    }); assert.equal(f.requests.length, 1); assert.equal(f.calls.length, 0); }
+    }); assert.equal(f.requests.length, 1); assert.equal(f.calls.length, 0);assert.equal(f.snapshots.at(-1)?.status,'failed'); }
     finally { await f.close(); }
   });
 });
@@ -302,13 +376,17 @@ test('Pi SDK keeps normal threshold compaction and manual compact adds no user m
     await f.run();
     assert.ok(f.events.some(event => event.type === 'compact.started' && event.payload.reason === 'threshold'));
     assert.ok(f.events.some(event => event.type === 'compact.completed'));
+    const automatic=f.snapshots.find(snapshot=>snapshot.operation==='compact');
+    assert.ok(automatic);assert.equal(automatic.status,'completed');assert.equal(automatic.thinkingLevel,'off');
+    assert.deepEqual(automatic.providerPayload,f.requests.find(request=>!request.tools?.length));
     assert.equal(f.calls.length, 1);
     assert.equal(f.events.filter(event => event.type === 'usage.recorded').length, 3, 'Include the summary request in usage');
     assert.match(await readFile(f.session!, 'utf8'), /"type":"compaction"/);
     const userCount = (await readFile(f.session!, 'utf8')).split('\n').filter(line => line.includes('"role":"user"')).length;
     await f.run(batch('recent context '.repeat(3000), false));
     const compactEvents: RunObservation[] = [];
-    await f.runner.compact(f.session!, new AbortController().signal, event => compactEvents.push(event));
+    await f.runner.compact(f.session!, new AbortController().signal, event => compactEvents.push(event),'command:example');
+    assert.equal(f.snapshots.at(-1)!.runId,'command:example');assert.equal(f.snapshots.at(-1)!.operation,'compact');
     assert.ok(compactEvents.some(event => event.type === 'usage.recorded'));
     assert.ok(compactEvents.some(event => event.type === 'context.updated'));
     const after = (await readFile(f.session!, 'utf8')).split('\n').filter(line => line.includes('"role":"user"')).length;
@@ -355,6 +433,11 @@ test('Pi SDK passes incoming images only when model vision is enabled', async t 
       const user = f.requests[0]!.messages.find((message: any) => message.role === 'user');
       const imageCount = Array.isArray(user.content) ? user.content.filter((part: any) => part.type === 'image_url').length : 0;
       assert.equal(imageCount, supportsImages ? 1 : 0);
+      assert.doesNotMatch(JSON.stringify(f.snapshots),new RegExp(image));
+      if(supportsImages) {
+        const images=f.snapshots[0]!.messages.flatMap(message=>Array.isArray(message.content)?message.content:[]).filter((part:any)=>part.type==='image');
+        assert.equal(images[0]?.mimeType,'image/png');assert.equal(images[0]?.width,1);assert.equal(images[0]?.height,1);assert.ok(images[0]?.byteLength);
+      }
       if (supportsImages) assert.equal(user.content.find((part: any) => part.type === 'image_url').image_url.url,
         `data:image/png;base64,${image}`, 'Small images retain their original bytes.');
       const prompt = JSON.parse(userTexts(f.requests[0]!)[0]!);
@@ -625,6 +708,7 @@ test('Pi cancellation retains visible partial thinking and marks it failed',asyn
    const run=f.run(batch(),abort.signal);const rejected=assert.rejects(run,/PI_ABORTED/);await streaming;
    for(let index=0;index<100&&!f.events.some(event=>event.type==='thinking.updated');index++)await new Promise(resolve=>setTimeout(resolve,10));
    assert.ok(f.events.some(event=>event.type==='thinking.updated'));abort.abort();await rejected;
+   assert.equal(f.snapshots.at(-1)?.status,'cancelled');assert.ok(f.snapshots.at(-1)?.firstEventMs !== undefined);
    const thoughts=f.events.filter(event=>event.type==='thinking.updated');assert.equal(thoughts.at(-1)!.payload.text,'visible unfinished thought');
    assert.equal(thoughts.at(-1)!.payload.status,'failed');assert.equal(new Set(thoughts.map(event=>event.itemId)).size,1);
  }finally{abort.abort();await f.close();}

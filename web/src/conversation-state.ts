@@ -66,6 +66,7 @@ export function conversationDisplay(view: ConversationView | null): ConsoleEvent
   const tools = new Map<string, number>();
   const replies = new Map<string, number>();
   const scheduled = new Map<string, number>();
+  const contextSnapshots = new Map<string, number>();
   const imageUpdates = new Map<string, { seq: number; images: unknown[] }>();
   const contentUpdates = new Map<string, { seq: number; contents: unknown[]; text?: string; revision?: number }>();
   const thinking = new Map<string, {
@@ -74,6 +75,14 @@ export function conversationDisplay(view: ConversationView | null): ConsoleEvent
   }>();
   const terminals = new Map<string, "completed" | "failed" | "cancelled">();
   for (const item of view?.items ?? []) {
+    if (item.type === 'context.snapshot') {
+      const key = typeof item.payload.inspectionRunId === 'string' ? item.payload.inspectionRunId : item.runId;
+      if (!key) continue;
+      const index = contextSnapshots.get(key);
+      if (index === undefined) { contextSnapshots.set(key, result.length); result.push(item); }
+      else result[index] = item;
+      continue;
+    }
     if (item.type === "message.content.updated") {
       if (typeof item.payload.messageId === "string" && Array.isArray(item.payload.contents))
         contentUpdates.set(item.payload.messageId, { seq: item.seq, contents: item.payload.contents,

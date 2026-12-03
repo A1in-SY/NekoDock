@@ -6,6 +6,7 @@ import type { MemoryProposal, MemoryHistorySearch, MemorySearch } from './memory
 import type { ChatRecallEvent, ContextCommit } from './chat-context-contract.js';
 import type { PiContextStart } from './pi-context.js';
 import type { SkillToolRequest } from './skill-contract.js';
+import type { ContextSnapshot, PromptPreview } from './context-inspector-contract.js';
 
 export interface PiConfig {
   home: string; workspace: string; model: string; baseUrl: string; apiKey?: string;
@@ -21,7 +22,8 @@ export interface PiConfig {
   summaryMaxTokens?: number;
 }
 export interface PiStart {
-  type: 'start'; operation: 'run' | 'append' | 'compact' | 'scheduled' | 'memory'; config: PiConfig;
+  type: 'start'; operation: 'run' | 'append' | 'compact' | 'scheduled' | 'memory' | 'preview'; config: PiConfig;
+  inspection?: { runId: string; configRevision: number; requestIndexOffset: number; secrets: string[]; memory?: Record<string, unknown> };
   taskManagement?: boolean; taskState?: boolean;
   skillManagement?: boolean;
   recallEnabled?: boolean;
@@ -39,6 +41,9 @@ export type PiParentMessage = PiStart | { type: 'abort' }
   | {type:'skill-result'; id:string; ok:boolean; result?:unknown; error?:string}
   | {type:'memory-result'; id:string; ok:boolean; result?:unknown; error?:string};
 export type PiChildMessage =
+  | { type: 'context-snapshot'; snapshot: ContextSnapshot }
+  | { type: 'prompt-preview'; preview: PromptPreview }
+  | { type: 'inspection-warning'; code: string }
   | { type: 'process-sample'; sample: import('./activity-contract.js').ProcessSample }
   | { type: 'network-log'; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'session'; path: string }

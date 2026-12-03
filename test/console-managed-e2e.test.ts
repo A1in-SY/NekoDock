@@ -13,6 +13,7 @@ import { createConsole } from '../src/console/server.js';
 import { DockerClient } from '../src/console/docker.js';
 import type { ConsoleEvent, ConversationUpdate, PublicBot, PublicNapcatConnection } from '../src/console/contracts.js';
 import { assertAccepted, piFixture, respond, sendReply, type ModelCall } from './fixtures/pi-e2e.js';
+import type { ContextSnapshot, PromptPreviewResponse } from '../src/context-inspector-contract.js';
 
 const image = process.env.BRIDGE_E2E_IMAGE;
 const run = promisify(execFile);
@@ -114,6 +115,10 @@ test('isolated Docker managed Pi worker uses the Console gateway and preserves r
   owned.set(bot.id, bot.volume);
   await api(`/api/bots/${bot.id}/start`, 'POST', {});
   await until(async () => { const value = consoleApp.db.getPublicBot(bot.id)!; return value.state === 'running' && value.connected && value.appliedRevision === 1; }, 'worker initially online');
+  await until(async()=>!!(await api<PromptPreviewResponse>(`/api/bots/${bot.id}/prompt-preview`)).preview,'effective Prompt preview reported');
+  const preview=await api<PromptPreviewResponse>(`/api/bots/${bot.id}/prompt-preview`);
+  assert.equal(preview.status,'current');assert.equal(preview.preview!.configRevision,1);
+  assert.match(preview.preview!.systemPrompt,/First isolated persona/u);assert.equal(f.calls.length,0,'Static preview must not issue a model request.');
   assert.equal(f.connections, 1); assert.deepEqual(f.authorizations, ['Bearer managed-private-napcat-key']);
   assert.ok(f.inspections.includes('get_status')); assert.ok(f.inspections.includes('get_login_info'));
   assert.equal(consoleApp.gateway.getConnectionStatus(connection.id).accountId, '999');
@@ -152,6 +157,14 @@ test('isolated Docker managed Pi worker uses the Console gateway and preserves r
   assert.ok(thoughts().length >= 2);
   assert.ok(thoughts().every(event => Boolean(event.runId) && Boolean(event.itemId)));
   assert.equal(new Set(thoughts().map(event => event.runId)).size, 1); assert.equal(new Set(thoughts().map(event => event.itemId)).size, 1);
+  const inspectedRun=thoughts()[0]!.runId!;
+  await until(async()=>(await api<{snapshots:ContextSnapshot[]}>(`/api/bots/${bot.id}/runs/${inspectedRun}/context`)).snapshots.length===2,'independent request snapshots reported');
+  const inspected=await api<{snapshots:ContextSnapshot[]}>(`/api/bots/${bot.id}/runs/${inspectedRun}/context`);
+  assert.deepEqual(inspected.snapshots.map(item=>item.requestIndex),[1,2]);
+  assert.equal(inspected.snapshots[0]!.systemPrompt,preview.preview!.systemPrompt);
+  for(const secret of ['managed-private-model-key','managed-private-napcat-key',workerToken,'opaque-managed-signature-never-publish'])assert.ok(!JSON.stringify(inspected).includes(secret));
+  assert.ok(inspected.snapshots.every(item=>item.configRevision===1&&item.operation==='run'&&item.status==='completed'));
+  assert.ok(!JSON.stringify([...observedEvents.values()]).includes('providerPayload'),'Main conversation events must not contain full snapshots.');
   assert.match(String(thoughts().at(-1)!.payload.text), /Visible managed step.*\n\nSecond visible managed step\./u);
   assert.match(String(thoughts().at(-1)!.payload.text), /redacted/iu);
   const publicEvents = JSON.stringify(updates);

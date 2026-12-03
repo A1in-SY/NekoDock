@@ -11,6 +11,7 @@ import { createPiTools } from '../src/pi-tools.js';
 import type { WorkerSkillBundle } from '../src/skill-contract.js';
 import type { PendingBatch, RunObservation } from '../src/types.js';
 import { decodeModelCall, respond, type ModelCall } from './fixtures/pi-e2e.js';
+import type { ContextSnapshot } from '../src/context-inspector-contract.js';
 
 const incoming = (messageId: string, text: string, senderId = '101'): PendingBatch => ({
   throughSeq: 1,
@@ -88,7 +89,9 @@ test('PiRunner injects skills on run/scheduled, omits them on memory/compact, em
     await rm(dir, { recursive: true, force: true });
   });
 
+  const snapshots:ContextSnapshot[]=[];
   const runner = new PiRunner({
+    onContextSnapshot:snapshot=>{snapshots.push(snapshot);},
     home,
     workspace,
     timeoutMs: 15_000,
@@ -197,6 +200,10 @@ test('PiRunner injects skills on run/scheduled, omits them on memory/compact, em
   };
 
   await runner.run(incoming('msg-2', 'Check gold price and update skill'), session, id => { session = id; }, new AbortController().signal, { send: async () => ({ accepted: true }) }, e => events2.push(e));
+  const skillSnapshot=snapshots.find(snapshot=>snapshot.skills.some(skill=>skill.name==='gold-price'&&skill.loaded));
+  assert.ok(skillSnapshot);assert.ok(skillSnapshot.skills.find(skill=>skill.name==='gold-price')!.loadedFiles?.includes('SKILL.md'));
+  assert.ok(skillSnapshot.skills.find(skill=>skill.name==='gold-price')!.snapshotHash);
+  assert.equal(skillSnapshot.sections.map(section=>section.text).join(''),skillSnapshot.systemPrompt);
   assert.ok(goldSkillId);
   assert.ok(
     events2.some(

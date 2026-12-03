@@ -34,6 +34,8 @@ export interface VoiceReply { type: 'voice'; text: string; file?: string }
 export type ReplyPart = string | { type: 'image'; file: string } | SegmentMessage | VoiceReply;
 
 export interface PendingBatch {
+  /** Observation identity supplied by the execution owner. */
+  runId?: string;
   throughSeq: number;
   messages: StoredMessage[];
   replyAllowed: boolean;
@@ -94,7 +96,7 @@ export interface AgentRunner {
   supportsContextCommits?: boolean;
   recoverContext?(sessionId: string | null, onCommit: (receipt: ContextCommit) => void, stagedBatchIds?: string[]): Promise<void>;
   run(batch: PendingBatch, sessionId: string | null, onSession: (id: string) => void, signal: AbortSignal, replies?: ReplyTools, observer?:RunObserver, tasks?:TaskTools, externalMessages?:TaskChatMessage[]): Promise<AgentResult>;
-  compact?(sessionId: string, signal: AbortSignal, observer?: RunObserver): Promise<void>;
+  compact?(sessionId: string, signal: AbortSignal, observer?: RunObserver, runId?: string): Promise<void>;
 }
 
 export interface MessageSender {

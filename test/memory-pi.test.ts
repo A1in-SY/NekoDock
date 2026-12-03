@@ -7,8 +7,11 @@ import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { PiRunner, type PiRunnerOptions } from '../src/pi.js';
+import { BridgeStore } from '../src/store.js';
+import { MemoryStore } from '../src/memory-store.js';
 import { boundMemoryToolResult, injectRecalledMemory, memoryOrganizerInput, memoryOrganizerResult } from '../src/pi-memory.js';
 import { CHECKPOINT_HEADINGS, validateChatCheckpoint } from '../src/pi-compaction.js';
+import type { ContextSnapshot } from '../src/context-inspector-contract.js';
 import type { MemoryBatch, MemoryItem, MemoryProposal } from '../src/memory-contract.js';
 import type { PendingBatch, RunObservation } from '../src/types.js';
 import { decodeModelCall, respond, type ModelCall } from './fixtures/pi-e2e.js';
@@ -42,7 +45,7 @@ test('consolidation input and search retain recalled evidence state while hiding
 async function fixture(handler: (call: ModelCall, response: ServerResponse, count: number) => void | Promise<void>, overrides: Partial<PiRunnerOptions> = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'memory-pi-')); const home = join(dir, 'pi'); const workspace = join(dir, 'workspace');
   await mkdir(home); await mkdir(workspace);
-  const calls: ModelCall[] = [];
+  const calls: ModelCall[] = []; const snapshots:ContextSnapshot[]=[];
   const server = createServer((request, response) => { void (async () => {
     let raw = ''; for await (const chunk of request) raw += String(chunk);
     const call = decodeModelCall(request.url ?? '', request.headers.authorization, JSON.parse(raw)); calls.push(call);
@@ -53,16 +56,15 @@ async function fixture(handler: (call: ModelCall, response: ServerResponse, coun
   const options: PiRunnerOptions = { home, workspace, timeoutMs: 15000, logger: { info() {}, warn() {}, error() {} },
     model: 'example-model', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'example-test-key', api: 'openai-completions',
     contextWindow: 200000, compactLimit: 160000, maxOutputTokens: 8192, supportsImages: false, supportsReasoning: false,
-    allowCommands: true, allowFileWrites: true, persona: 'A synthetic persona that must not enter consolidation.', targetType: 'group', ...overrides };
+    allowCommands: true, allowFileWrites: true, persona: 'A synthetic persona that must not enter consolidation.', targetType: 'group', onContextSnapshot:snapshot=>{snapshots.push(snapshot);}, ...overrides };
   const runner = new PiRunner(options); let session: string | null = null;
-  return { dir, home, workspace, calls, options, runner, get session() { return session; },
+  return { dir, home, workspace, calls, snapshots, options, runner, get session() { return session; },
     run: (batch = incoming(), observer?: (event: RunObservation) => void) => runner.run(batch, session, id => {session=id;}, new AbortController().signal, {send:async()=>({accepted:true})}, observer),
     close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, { recursive: true, force: true }); } };
 }
 
 test('memory consolidation uses its own system, only dedicated tools, explicit staging and no persisted chat session', async () => {
-  const f = await fixture((call,response,count) => respond(call,response,count===1
-    ? [{name:'stage_memory_changes',arguments:{changes:[]}}] : 'Consolidation complete.'));
+  const f = await fixture((call,response) => respond(call,response,[{name:'stage_memory_changes',arguments:{changes:[]}}]));
   try {
     let staged = 0; const events: RunObservation[] = [];
     await f.runner.runMemory(memoryBatch, { history:async()=>({messages:[]}),search:async()=>({items:[]}),stage:async changes=>{assert.deepEqual(changes,[]);staged++;} }, new AbortController().signal, event=>events.push(event));
@@ -76,7 +78,32 @@ test('memory consolidation uses its own system, only dedicated tools, explicit s
     assert.ok(events.some(event=>event.type==='tool.completed'));
     assert.equal(f.session,null);
     assert.deepEqual(await readdir(join(f.home,'sessions')),[]);
+    assert.equal(f.snapshots.length,1);assert.equal(f.snapshots[0]!.runId,memoryBatch.jobId);
+    assert.equal(f.snapshots[0]!.operation,'memory');assert.deepEqual(f.snapshots[0]!.providerPayload,f.calls[0]!.body);
+    await f.runner.runMemory(memoryBatch,{history:async()=>[],search:async()=>[],stage:async()=>{}},new AbortController().signal);
+    assert.deepEqual(f.snapshots.map(snapshot=>snapshot.requestIndex),[1,2]);
   } finally { await f.close(); }
+});
+
+test('memory context snapshots continue their durable request sequence after Worker runner recreation', async () => {
+  const f=await fixture((call,response)=>respond(call,response,[{name:'stage_memory_changes',arguments:{changes:[]}}]));
+  const path=join(f.dir,'bridge.sqlite3'),chat=new BridgeStore(path,{type:'group',id:'10001'});
+  let memory=new MemoryStore(path);
+  const tools={history:async()=>[],search:async()=>[],stage:async()=>{}};
+  const observe=(event:RunObservation)=>memory.event(memoryBatch.jobId,event.type,event.payload);
+  try {
+    const options={...f.options,inspectionRequestIndex:(runId:string)=>memory.contextRequestCount(runId)};
+    await new PiRunner(options).runMemory(memoryBatch,tools,new AbortController().signal,observe);
+    assert.equal(memory.contextRequestCount(memoryBatch.jobId),1);
+    memory.close();memory=new MemoryStore(path);
+    const restarted=new PiRunner(options);
+    await restarted.runMemory(memoryBatch,tools,new AbortController().signal,observe);
+    await restarted.runMemory(memoryBatch,tools,new AbortController().signal,observe);
+    assert.deepEqual(f.snapshots.map(snapshot=>snapshot.requestIndex),[1,2,3]);
+    assert.equal(memory.contextRequestCount(memoryBatch.jobId),3);
+    assert.ok(f.snapshots.every(snapshot=>snapshot.runId===memoryBatch.jobId));
+    for(const call of f.calls)assert.doesNotMatch(JSON.stringify(call.body),/requestCount|context\.snapshot|inspectionRequestIndex/);
+  } finally {memory.close();chat.close();await f.close();}
 });
 
 const proposal = (sourceSeq=1, quote='I prefer tea.'):MemoryProposal => ({operation:'upsert',scope:'person',subjectUserId:'101',kind:'preference',topic:'drink/preference',content:'Prefers tea.',sources:[{sourceSeq,quote}]});

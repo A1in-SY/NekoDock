@@ -165,7 +165,7 @@ export class Processor {
           deliveries = this.replyTools(batch.throughSeq, runSignal, runId, signal);
           this.runPhase('generating');
           let observedEvent = 0;
-          const result = await agent.run({...store.getBatch(batch.throughSeq),context}, store.getSessionId(), id => {
+          const result = await agent.run({...store.getBatch(batch.throughSeq),context,runId}, store.getSessionId(), id => {
             stage = 'session_save';
             store.setSessionId(id);
             stage = 'agent';
@@ -476,7 +476,7 @@ export class Processor {
               if (!agent.compact) throw new Error('Agent compaction is unavailable.');
               let compactEvent = 0;
               await agent.compact(sessionId, signal, event => store.recorder.append(event.type,event.payload,
-                `command:${command.id}:${event.type}:${++compactEvent}`, {runId:`command:${command.id}`,...(event.itemId?{itemId:event.itemId}:{})}));
+                `command:${command.id}:${event.type}:${++compactEvent}`, {runId:`command:${command.id}`,...(event.itemId?{itemId:event.itemId}:{})}),`command:${command.id}`);
               result = 'compacted';
             } catch {
               if (signal.aborted) throw new Error('Command aborted.');

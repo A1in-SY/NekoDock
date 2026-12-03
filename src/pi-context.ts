@@ -102,7 +102,7 @@ function textInput(content: unknown): { envelope: Json; textIndex: number; block
   return null;
 }
 
-function parseEnvelope(text: string): unknown {
+export function parseEnvelope(text: string): unknown {
   try { return JSON.parse(text); } catch { /* Pi may append a notice when rejecting an inline image. */ }
   const start = text.search(/\S/u);
   if (start < 0 || text[start] !== '{') return null;

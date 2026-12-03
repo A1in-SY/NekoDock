@@ -109,6 +109,7 @@ export async function loadManagedSnapshot(identity:ManagedIdentity,signal?:Abort
 export async function materializeSnapshot(identity:ManagedIdentity,s:WorkerSnapshot,env:NodeJS.ProcessEnv):Promise<Config> {
   const config=loadConfig({...env,...s.env,DATA_DIR:identity.dataDir,AGENT_HOME:join(identity.dataDir,'pi'),
     AGENT_WORKSPACE:join(identity.dataDir,'workspace'),AGENT_PERSONA:s.persona});
+  config.configRevision=s.revision;
   await mkdir(config.agentHome,{recursive:true,mode:0o700});
   return config;
 }

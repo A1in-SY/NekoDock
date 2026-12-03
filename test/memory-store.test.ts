@@ -121,6 +121,21 @@ test('restart recovers in-flight work and release does not consume the retry bud
   }finally{f.close();}
 });
 
+test('memory context request numbering survives a reopened job log and ignores invalid counters',()=>{
+  const f=fixture();try {
+    assert.equal(f.store.contextRequestCount('synthetic-job'),0);
+    f.store.event('synthetic-job','context.snapshot',{requestCount:2});
+    f.store.event('synthetic-job','context.snapshot',{requestCount:5});
+    f.store.event('synthetic-job','context.snapshot',{requestCount:3});
+    f.store.event('another-job','context.snapshot',{requestCount:100});
+    f.store.event('synthetic-job','tool.completed',{requestCount:200});
+    for(const requestCount of [-1,1.5,'999',Number.MAX_SAFE_INTEGER])f.store.event('synthetic-job','context.snapshot',{requestCount});
+    assert.equal(f.store.contextRequestCount('synthetic-job'),5);
+    f.reopen();assert.equal(f.store.contextRequestCount('synthetic-job'),5);
+    assert.equal(f.store.contextRequestCount('another-job'),100);
+  }finally{f.close();}
+});
+
 test('history supports Chinese two-character queries, sender/time filters, paging and references',()=>{
   const f=fixture();try{
     f.store.initialize(true);f.incoming('one','我喜欢咖啡','2001',100);f.incoming('two','我的生日','2002',200);f.incoming('three','咖啡不错','2002',300);

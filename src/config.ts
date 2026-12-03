@@ -7,6 +7,8 @@ import { loadTtsConfig, type TtsConfig } from './tts.js';
 import { loadNetworkProxyConfig, type NetworkProxyConfig } from './network.js';
 
 export interface Config {
+  /** Set by the managed snapshot loader, never inferred from saved Console settings. */
+  configRevision?: number;
   target: Target;
   wsUrl: string;
   token: string;

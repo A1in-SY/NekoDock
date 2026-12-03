@@ -4,7 +4,7 @@ import { access, mkdir } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { createAgentSession, createExtensionRuntime, createSyntheticSourceInfo, loadSkillsFromDir, ModelRuntime, SessionManager, SettingsManager,
   type AgentSession, type AgentSessionEvent, type Extension, type LoadSkillsResult, type ResourceLoader, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
-import { InMemoryCredentialStore, InMemoryModelsStore, type AssistantMessage, type Usage } from '@earendil-works/pi-ai';
+import { InMemoryCredentialStore, InMemoryModelsStore, normalizeContext, type AssistantMessage, type Usage } from '@earendil-works/pi-ai';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 import { createPiTools } from './pi-tools.js';
 import type { PiChildMessage, PiParentMessage, PiStart } from './pi-protocol.js';
@@ -20,6 +20,7 @@ import type { ReplyToolReceipt } from './types.js';
 import { ReplyToolError } from './reply-contract.js';
 import { MODEL_IMAGE_OPTIONS } from './model-image.js';
 import { activity, beginActivity, observeCurrentProcess, observeTool, withActivityReporter } from './activity.js';
+import { PiInspection } from './pi-inspection.js';
 
 const send = (message: PiChildMessage) => {
   if(process.connected)try{process.send?.(message,()=>{});}catch{/* The parent can close between the connected check and send. */}
@@ -120,7 +121,7 @@ function terminateUnfinishedTools(manager: SessionManager): void {
 
 async function execute(start: PiStart): Promise<void> {
   return withActivityReporter(event => send({ type:'event',event:{type:'activity.updated',payload:{...event}} }),
-    sample => send({type:'process-sample',sample}), () => activity(start.operation==='memory'?'memory':start.operation==='scheduled'?'schedule':'run',start.operation,async()=>{
+    sample => send({type:'process-sample',sample}), () => activity(start.operation==='memory'?'memory':start.operation==='scheduled'?'schedule':'run',start.operation==='preview'?'inspect':start.operation,async()=>{
       const stop=observeCurrentProcess();try{return await executeObserved(start);}finally{await stop();}
     },{get aborted(){return cancelled;}}));
 }
@@ -128,7 +129,7 @@ async function executeObserved(start: PiStart): Promise<void> {
   if (cancelled) throw new Error('Agent cancelled.');
   const config = start.config;
   const sessions = resolve(config.home, 'sessions'); await mkdir(sessions, { recursive: true, mode: 0o700 });
-  const manager = start.operation === 'memory' ? SessionManager.inMemory(config.workspace)
+  const manager = start.operation === 'memory' || start.operation === 'preview' ? SessionManager.inMemory(config.workspace)
     : start.session ? SessionManager.open(start.session, sessions, config.workspace) : SessionManager.create(config.workspace, sessions);
   terminateUnfinishedTools(manager);
   for(const event of start.context?.submission.recalls??[])pendingRecalls.set(event.eventId,event);
@@ -232,13 +233,15 @@ async function executeObserved(start: PiStart): Promise<void> {
     }:undefined, start.skillManagement ? {
       manage: (request, operationId) => taskRpc({ type: 'skill-manage', request, operationId }),
     } : undefined);
-  if (start.operation === 'run' && start.memoryRead) tools.push(...createMemoryTools(memoryReads));
-  const skillsLoaded: LoadSkillsResult = config.skillsDir && (start.operation === 'run' || start.operation === 'scheduled')
+  if ((start.operation === 'run' || start.operation === 'preview') && start.memoryRead) tools.push(...createMemoryTools(memoryReads));
+  const skillsLoaded: LoadSkillsResult = config.skillsDir && (start.operation === 'run' || start.operation === 'scheduled' || start.operation === 'preview')
     ? (() => {
         const result = loadSkillsFromDir({ dir: config.skillsDir, source: 'path' });
         return { skills: [...result.skills].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)), diagnostics: result.diagnostics };
       })()
     : { skills: [], diagnostics: [] };
+  const inspection = new PiInspection(start, skillsLoaded.skills,
+    snapshot => send({type:'context-snapshot', snapshot}), () => send({type:'inspection-warning', code:'CONTEXT_CAPTURE_FAILED'}));
   let sessionReported = false; let settled = false; let failure: string | undefined; let memoryCalls = 0; let modelFailure = false;
   const settings = SettingsManager.inMemory({
     retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0, maxRetryDelayMs: 0 } },
@@ -250,7 +253,8 @@ async function executeObserved(start: PiStart): Promise<void> {
   const result = await createAgentSession({ cwd: config.workspace, agentDir: config.home, modelRuntime: runtime,
     model, thinkingLevel: (config.supportsReasoning && config.reasoning !== 'none' ? config.reasoning ?? 'off' : 'off') as ThinkingLevel,
     settingsManager: settings, sessionManager: manager, resourceLoader: loader(start.system, () => !!failure || cancelled || start.operation === 'memory', async event => {
-      try { return { compaction: await activity('compact','compact',()=>createChatCheckpoint(event, config, model)) }; }
+      try { return { compaction: await activity('compact','compact',()=>createChatCheckpoint(event, config, model,
+        context => inspection.request(context, 'off', 'compact'))) }; }
       catch (error) {
         // Extension errors are swallowed by Pi; explicitly cancel so it cannot fall back and issue a second request.
         if (!cancelled && !failure && (error as {modelFailure?:unknown})?.modelFailure === true) modelFailure = true;
@@ -270,39 +274,53 @@ async function executeObserved(start: PiStart): Promise<void> {
     } : undefined, skillsLoaded),
     tools: start.operation === 'compact' ? [] : tools.map(tool => tool.name), customTools: tools.map(observeTool), noTools: 'builtin' });
   session = result.session; session.setAutoRetryEnabled(false);
+  if (start.operation === 'preview') {
+    send({type:'prompt-preview', preview:inspection.preview(normalizeContext({systemPrompt:session.systemPrompt,messages:[],tools:session.agent.state.tools}), session.thinkingLevel)});
+    return;
+  }
   const streamFunction = session.agent.streamFunction;
   let requestIndex=0;
   // Only failures from the provider stream qualify; SDK lifecycle errors can
   // also appear as assistant errors after local persistence or context failures.
   session.agent.streamFunction = async (requestedModel, context, options) => {
     const request=beginActivity('model','model_request',{requestIndex:++requestIndex});const requestedAt=performance.now();let first=false;
-    const firstEvent=()=>{if(!first){first=true;request.progress({firstEventMs:performance.now()-requestedAt});}};
+    const observation=inspection.request(context, options?.reasoning ?? session!.thinkingLevel);
+    const status=(message:AssistantMessage)=>message.stopReason==='aborted'?'cancelled' as const
+      : ['error','length','deferred','pending'].includes(message.stopReason)?'failed' as const:'completed' as const;
+    const firstEvent=()=>{if(!first){first=true;request.progress({firstEventMs:performance.now()-requestedAt});observation.firstEvent();}};
     const markFailure = () => { if (!cancelled && !failure && !options?.signal?.aborted) modelFailure = true; };
     try {
-      const stream = await request.run(()=>streamFunction(requestedModel, context, options));
+      const stream = await request.run(()=>streamFunction(requestedModel, context, {...options,onPayload:async(payload,model)=>{
+        const changed=await options?.onPayload?.(payload,model);observation.payload(changed??payload);return changed;
+      }}));
       const result = stream.result.bind(stream);
       stream.result = async () => {
         try {
           const message = await result();
           if (message.stopReason === 'error') markFailure();
           request.end(message.stopReason==='error'?'failed':message.stopReason==='aborted'?'cancelled':'completed');
+          observation.finish(status(message),message);
           return message;
-        } catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); throw error; }
+        } catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); observation.finish(options?.signal?.aborted?'cancelled':'failed'); throw error; }
       };
       const iterate = stream[Symbol.asyncIterator].bind(stream);
       stream[Symbol.asyncIterator] = async function* () {
         try {
           for await (const event of { [Symbol.asyncIterator]: iterate }) {
             if(event.type!=='start'&&event.type!=='error')firstEvent();
-            if(event.type==='done'||event.type==='error')request.end(event.type==='error'?options?.signal?.aborted?'cancelled':'failed':'completed');
+            if(event.type==='done'||event.type==='error') {
+              const finalMessage=event.type==='done'?event.message:event.error;
+              const finalStatus=status(finalMessage);
+              request.end(finalStatus);observation.finish(finalStatus,finalMessage);
+            }
             yield event;
           }
           request.end(options?.signal?.aborted?'cancelled':'completed');
         }
-        catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); throw error; }
+        catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); observation.finish(options?.signal?.aborted?'cancelled':'failed'); throw error; }
       };
       return stream;
-    } catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); throw error; }
+    } catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); observation.finish(options?.signal?.aborted?'cancelled':'failed'); throw error; }
   };
   if (start.operation === 'memory') {
     const previousFinishTurn = session.agent.finishTurn;
@@ -347,6 +365,7 @@ async function executeObserved(start: PiStart): Promise<void> {
         if (skillHit) activeSkillReads.set(event.toolCallId, skillHit);
       }
       if (complete) activeSkillReads.delete(event.toolCallId);
+      if (complete && skillHit && !event.isError) inspection.loadedSkill(skillHit.skillName,skillHit.skillFile);
       if (start.operation === 'memory' && event.toolName === 'stage_memory_changes') {
         if (!complete) memoryStageAttempts++;
         if (complete && event.isError && memoryStageAttempts >= 3 && !memoryStageAccepted) memoryStageFailure ??= 'MEMORY_STAGE_ATTEMPTS_EXCEEDED';

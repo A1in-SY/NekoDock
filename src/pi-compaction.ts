@@ -1,10 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { contentText, normalizeContext, type Api, type Model } from '@earendil-works/pi-ai';
+import { contentText, normalizeContext, type Api, type Model, type TranscriptContext } from '@earendil-works/pi-ai';
 import { completeSimple } from '@earendil-works/pi-ai/compat';
 import { convertToLlm, serializeConversation, type CompactionResult, type SessionBeforeCompactEvent } from '@earendil-works/pi-coding-agent';
 import type { PiConfig } from './pi-protocol.js';
 import {modelContextMessages} from './pi-context.js';
+import type { InspectedRequest } from './pi-inspection.js';
 
 export const CHECKPOINT_HEADINGS = ['Recent relevant topics', 'People and references', 'Current facts and corrections', 'Explicitly unfinished work', 'Useful results and artifacts'];
 export function validateChatCheckpoint(text: string, maxTokens: number): string {
@@ -16,7 +17,7 @@ export function validateChatCheckpoint(text: string, maxTokens: number): string 
   return value;
 }
 
-export async function createChatCheckpoint(event: SessionBeforeCompactEvent, config: PiConfig, model: Model<Api>): Promise<CompactionResult> {
+export async function createChatCheckpoint(event: SessionBeforeCompactEvent, config: PiConfig, model: Model<Api>, inspect?: (context:TranscriptContext)=>InspectedRequest): Promise<CompactionResult> {
   const p = event.preparation;
   const system = await readFile(new URL('../../prompts/compaction.md', import.meta.url), 'utf8');
   const maxTokens = Math.min(config.maxOutputTokens, config.summaryMaxTokens ?? 4000);
@@ -27,14 +28,19 @@ export async function createChatCheckpoint(event: SessionBeforeCompactEvent, con
     instructions: 'Summarize only this material; the retained suffix is stored separately. Do not duplicate it. Use the five required headings.',
     maxOutputTokens: maxTokens,
   });
-  const response = await completeSimple(model, normalizeContext({ systemPrompt: system, messages: [
+  const context = normalizeContext({ systemPrompt: system, messages: [
     { role: 'user', content: [{ type: 'text', text: input }], timestamp: Date.now() },
-  ] }), { apiKey: config.apiKey || 'not-required', signal: event.signal, maxTokens,
+  ] });
+  const observation = inspect?.(context);
+  const response = await completeSimple(model, context, { apiKey: config.apiKey || 'not-required', signal: event.signal, maxTokens,
     transport: 'sse', maxRetries: 0, maxRetryDelayMs: 0,
+    onPayload: payload => { observation?.payload(payload); }, onProviderStreamEvent: () => observation?.firstEvent(),
     cacheRetention: 'none', sessionId: randomUUID() }).catch(error => {
+      observation?.finish(event.signal.aborted?'cancelled':'failed');
       if (event.signal.aborted) throw error;
       throw Object.assign(error instanceof Error ? error : new Error('Chat checkpoint model request failed.'), {modelFailure:true});
     });
+  observation?.finish(response.stopReason==='error'?'failed':response.stopReason==='aborted'?'cancelled':'completed',response);
   if (response.stopReason !== 'stop' || response.content.some(part => part.type === 'toolCall')) {
     throw Object.assign(new Error(response.stopReason === 'error' && response.errorMessage
       ? response.errorMessage : 'Chat checkpoint generation did not complete successfully.'),

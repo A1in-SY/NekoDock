@@ -1,3 +1,4 @@
+import { ContextInspectorButton } from "./context-inspector";
 import { useEffect, useState } from "react";
 import type {
   BotSettings,
@@ -508,7 +509,7 @@ export function Configuration({
             <span>
               <Icon name="document" /> 自定义人格
             </span>
-            <span className="code-tag">PLAIN TEXT</span>
+            <ContextInspectorButton botId={bot.id} preview />
           </div>
           <div className="form-field">
             <label className="hidden" htmlFor="f-persona">

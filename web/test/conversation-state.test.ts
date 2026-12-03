@@ -3,6 +3,21 @@ import test from "node:test";
 import type { ConsoleEvent, ConversationView } from "../../src/console/contracts.ts";
 import { conversationActivity, conversationDisplay, mergeConversationUpdate, mergeLatestConversation, mergeOlderConversation } from "../src/conversation-state.ts";
 
+test('context indexes coalesce per observed run and survive session display without carrying full snapshots', () => {
+  const current = view([]);
+  current.items = [
+    {seq:1,type:'context.snapshot',runId:'one',time:1,payload:{inspectionRunId:'one',requestCount:1}},
+    {seq:2,type:'message.received',time:2,payload:{messageId:'incoming',text:'synthetic question'}},
+    {seq:3,type:'context.snapshot',runId:'one',time:3,payload:{inspectionRunId:'one',requestCount:2,loadedSkills:['example-skill']}},
+    {seq:4,type:'context.snapshot',runId:'two',time:4,payload:{inspectionRunId:'two',requestCount:1}},
+  ];
+  const shown = conversationDisplay(current);
+  assert.deepEqual(shown.map(event => event.type), ['context.snapshot','message.received','context.snapshot']);
+  assert.equal(shown[0]!.payload.requestCount, 2);
+  assert.deepEqual(shown[0]!.payload.loadedSkills, ['example-skill']);
+  assert.equal(shown[2]!.runId, 'two');
+});
+
 test('late shared content updates its source message once and preserves a newer page snapshot', () => {
   const initial = view([1, 2]);
   initial.items = [

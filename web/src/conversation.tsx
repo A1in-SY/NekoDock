@@ -15,6 +15,9 @@ import { IncomingImageAttachment, PluginMediaAttachment, SharedContents } from "
 import { ConversationImage } from "./image-preview";
 import { nativeIncomingImages } from "./shared-content-state";
 import { skillToolSummary } from "./skills-state";
+import { ContextHistoryButton, ContextInspectorButton, JevBadge } from "./context-inspector";
+import { decisionsByMessage, mergeDecisionRecords } from "./context-inspector-state";
+import type { ReplyDecisionSnapshot } from "../../src/context-inspector-contract";
 import type { TaskDeliveryStatus, TaskRunStatus } from "../../src/scheduled-contract";
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -25,6 +28,7 @@ const text = (value: unknown) => (typeof value === "string" ? value : "");
 const count = (value: number | null | undefined) =>
   value == null ? "—" : fmt(value) + " tok";
 export function Conversation({ bot }: { bot: PublicBot }) {
+  const [decisions, setDecisions] = useState<ReplyDecisionSnapshot[]>([]);
   const [view, setView] = useState<ConversationView | null>(null);
   const [loading, setLoading] = useState(true);
   const [older, setOlder] = useState(false);
@@ -152,6 +156,30 @@ export function Conversation({ bot }: { bot: PublicBot }) {
       if (generation === request.current) setOlder(false);
     }
   };
+  useEffect(() => {
+    setDecisions([]);
+    if (bot.targetType !== 'group' || bot.config.replyMode !== 'jev') return;
+    const controller = new AbortController(); let running = false, initial = true;
+    let records: ReplyDecisionSnapshot[] = [];
+    const refresh = async () => {
+      if (running) return; running = true;
+      try {
+        const incoming: ReplyDecisionSnapshot[] = []; let before: number | null = null;
+        for (let page = 0; page < (initial ? 5 : 1); page++) {
+          const result: { decisions: ReplyDecisionSnapshot[]; nextBefore: number | null } = await api(`/api/bots/${encodeURIComponent(bot.id)}/reply-decisions?limit=100${before === null ? '' : `&before=${before}`}`, { signal: controller.signal });
+          incoming.push(...result.decisions); before = result.nextBefore;
+          if (before === null) break;
+        }
+        initial = false;
+        if (!controller.signal.aborted) { records = mergeDecisionRecords(records, incoming); setDecisions(records); }
+      }
+      catch { /* Observation availability never interrupts the conversation view. */ }
+      finally { running = false; }
+    };
+    void refresh(); const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [bot.id, bot.targetType, bot.config.replyMode]);
+  const decisionMap = useMemo(() => decisionsByMessage(decisions), [decisions]);
   const display = useMemo(() => conversationDisplay(view), [view]);
   const activity = conversationActivity(view, bot.processing);
   const u = view?.usage;
@@ -205,6 +233,8 @@ export function Conversation({ bot }: { bot: PublicBot }) {
           </span>
         </span>
         <div className="conversation-actions">
+          <ContextInspectorButton botId={bot.id} preview className="btn" />
+          <ContextHistoryButton botId={bot.id} />
           <button className="btn" disabled={cancelSending||cancellation.disabled} title={cancellation.title} onClick={()=>void cancelReply()}>
             <Icon name="square" />{cancelSending||cancellation.waiting?'正在停止…':'停止当前回复'}
           </button>
@@ -333,7 +363,7 @@ export function Conversation({ bot }: { bot: PublicBot }) {
             </div>
           ) : (
             display.map((item) => (
-              <EventItem key={item.type === "thinking.updated" ? "thinking:" + (item.runId ?? item.itemId ?? item.seq) : item.seq} event={item} botId={bot.id} />
+              <EventItem key={item.type === "thinking.updated" ? "thinking:" + (item.runId ?? item.itemId ?? item.seq) : item.seq} event={item} botId={bot.id} decisions={decisionMap} />
             ))
           )}
           {activity && <ActiveExecution kind={activity.kind} startedAt={activity.startedAt} />}
@@ -360,15 +390,20 @@ function ActiveExecution({ kind, startedAt }: { kind: "run" | "compact"; started
     {seconds !== null && <time>已用时 {seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : ""}{seconds % 60} 秒</time>}
   </summary></div>;
 }
-function EventItem({ event, botId }: { event: ConsoleEvent; botId: string }) {
+function EventItem({ event, botId, decisions }: { event: ConsoleEvent; botId: string; decisions?: Map<string, ReplyDecisionSnapshot> }) {
   const p = event.payload;
   const incomingImages = nativeIncomingImages(p.images, p.contents);
+  if (event.type === 'context.snapshot') {
+    const runId = text(p.inspectionRunId) || event.runId;
+    const skills = Array.isArray(p.loadedSkills) ? p.loadedSkills.length : 0;
+    return runId ? <div className="conversation-context-entry"><ContextInspectorButton botId={botId} runId={runId} label={`上下文 · ${typeof p.requestCount === 'number' ? p.requestCount : 1} 次请求 · 记忆 ${typeof p.recalledMemoryCount === 'number' ? p.recalledMemoryCount : 0} · 技能 ${skills}`} /></div> : null;
+  }
   if (event.type === "schedule.run.updated") {
     const run = object(p.run);
     const events = Array.isArray(p.events) ? p.events as ConsoleEvent[] : [];
     const nested = conversationDisplay({ id: "task", agentSessionId: null, startedAt: event.time, cursor: 0, nextBefore: null, items: events,
       usage: { input: null, cached: null, output: null, total: null }, context: { used: null, window: null, compactLimit: null } });
-    return <details className="conversation-tool conversation-scheduled"><summary><Icon name="chevron" className="chevron" /><Icon name="calendar" /><span>{text(p.taskName) || "定时任务"}</span><time>{runLabels[run.status as TaskRunStatus] || "任务执行"}</time></summary><div className="scheduled-conversation-body"><p>{deliveryLabels[run.deliveryStatus as TaskDeliveryStatus] || "未发送"}{typeof run.acknowledgedMessages === "number" && run.acknowledgedMessages > 0 ? ` ${run.acknowledgedMessages} 条` : ""}{typeof run.scheduledAt === "number" ? ` · 计划 ${date(run.scheduledAt)}` : ""}</p>{text(run.error) && <p>{text(run.error)}</p>}{nested.map(item => <EventItem key={item.seq} event={item} botId={botId} />)}{events.filter(item => item.type === "script.output").map(item => <pre key={item.seq}>{text(item.payload.text) || text(item.payload.output)}</pre>)}<a href={"#bot/" + encodeURIComponent(botId) + "/tasks"}>查看任务与完整执行记录 <Icon name="arrow" /></a></div></details>;
+    return <details className="conversation-tool conversation-scheduled"><summary><Icon name="chevron" className="chevron" /><Icon name="calendar" /><span>{text(p.taskName) || "定时任务"}</span><time>{runLabels[run.status as TaskRunStatus] || "任务执行"}</time></summary><div className="scheduled-conversation-body">{(event.runId || text(run.id)) && <ContextInspectorButton botId={botId} runId={event.runId || text(run.id)} />}<p>{deliveryLabels[run.deliveryStatus as TaskDeliveryStatus] || "未发送"}{typeof run.acknowledgedMessages === "number" && run.acknowledgedMessages > 0 ? ` ${run.acknowledgedMessages} 条` : ""}{typeof run.scheduledAt === "number" ? ` · 计划 ${date(run.scheduledAt)}` : ""}</p>{text(run.error) && <p>{text(run.error)}</p>}{nested.map(item => <EventItem key={item.seq} event={item} botId={botId} />)}{events.filter(item => item.type === "script.output").map(item => <pre key={item.seq}>{text(item.payload.text) || text(item.payload.output)}</pre>)}<a href={"#bot/" + encodeURIComponent(botId) + "/tasks"}>查看任务与完整执行记录 <Icon name="arrow" /></a></div></details>;
   }
   if (event.type === "thinking.updated")
     return (
@@ -389,6 +424,7 @@ function EventItem({ event, botId }: { event: ConsoleEvent; botId: string }) {
           {text(p.senderName) || text(p.senderId) || "QQ 用户"}
           <time>{date(typeof p.time === "number" ? p.time : event.time)}</time>
           {p.recalled === true && <span className="conversation-recall-label">已撤回</span>}
+          {decisions?.get(text(p.messageId)) && <JevBadge decision={decisions.get(text(p.messageId))!} messageId={text(p.messageId)} />}
         </div>
         <div className="conversation-text">
           <QuotePreview value={p.replyPreview} />

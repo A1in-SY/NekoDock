@@ -10,18 +10,19 @@ import { ReplyDecisionCoordinator } from '../src/reply-decision.js';
 import { handleIncomingEvent } from '../src/incoming.js';
 import type { ReplyDecisionConfig } from '../src/reply-decision-contract.js';
 import type { IncomingMessage } from '../src/types.js';
+import type { ReplyDecisionSnapshot } from '../src/context-inspector-contract.js';
 
 const target={type:'group',id:'1001'} as const;
 const config:ReplyDecisionConfig={mode:'jev',baseUrl:'https://judge.example.test/proxy/v1/',model:'synthetic-judge',apiKey:'synthetic-secret',threshold:0.7,timeoutMs:1000,instructions:''};
 const message=(id:string,text=`message ${id}`):IncomingMessage=>({messageId:id,senderId:'2001',senderName:'Alice',time:Date.now()/1000,text,replyTo:null,trigger:false,rawJson:JSON.stringify({message:[{type:'text',data:{text}}]})});
 const answer=(scores:number[])=>new Response(JSON.stringify({model:'synthetic-resolved',answers:Object.fromEntries(scores.map((score,index)=>[`reply_${index}`,{type:'noul',noul:score}])),usage:{input_tokens:30,output_tokens:2}}));
 async function waitFor(check:()=>boolean):Promise<void>{for(let i=0;i<200;i++){if(check())return;await delay(5);}assert.fail('condition timed out');}
-function fixture(t:TestContext,fetch:typeof globalThis.fetch,overrides:Partial<ReplyDecisionConfig>={},runtime:{now?:()=>number;mergeMs?:number}={}) {
+function fixture(t:TestContext,fetch:typeof globalThis.fetch,overrides:Partial<ReplyDecisionConfig>={},runtime:{now?:()=>number;mergeMs?:number;onInspection?:(snapshot:ReplyDecisionSnapshot)=>void}={}) {
   const store=new BridgeStore(':memory:',target),controller=new AbortController(),logs:string[]=[];
   const logger={info:(line:string)=>logs.push(line),warn:(line:string)=>logs.push(line),error:(line:string)=>logs.push(line)};
   let notifications=0;
   const judge=new ReplyDecisionCoordinator({store,config:{...config,...overrides},configRevision:'revision-1',logger,signal:controller.signal,fetch,
-    notify:()=>notifications++,mergeMs:runtime.mergeMs??1,...(runtime.now?{now:runtime.now}:{})});
+    notify:()=>notifications++,mergeMs:runtime.mergeMs??1,...(runtime.now?{now:runtime.now}:{}),...(runtime.onInspection?{onInspection:runtime.onInspection}:{})});
   t.after(async()=>{await judge.close();store.close();});
   const put=(id:string,text?:string)=>{const input=message(id,text);store.insert(input);judge.enqueue(input);return input;};
   const sent:string[]=[];
@@ -51,6 +52,41 @@ test('negative judgments do not trigger the main model and subsequent new messag
   f.put('1');await waitFor(()=>f.logs.some(line=>line.includes('reply.decision.completed')));
   assert.equal(f.store.openOrCreateBatch(10),null);assert.equal(f.notifications,0);
   f.put('2');await waitFor(()=>calls===2);assert.equal(f.notifications,0);
+});
+
+test('Jev observation covers positive, negative and timeout without entering chat context',async t=>{
+  const snapshots:ReplyDecisionSnapshot[]=[];
+  const positive=fixture(t,async()=>answer([0.84,0.28]),{instructions:'Bearer synthetic-instruction-token'},{mergeMs:5,onInspection:snapshot=>snapshots.push(snapshot)});
+  positive.put('101','first synthetic-secret');positive.put('102','second synthetic-secret');
+  await waitFor(()=>snapshots.length===1);
+  assert.equal(positive.notifications,1);
+  assert.deepEqual(snapshots[0]!.candidates.map(candidate=>[candidate.score,candidate.triggered]),[[0.84,true],[0.28,false]]);
+  assert.equal(snapshots[0]!.status,'completed');assert.equal(snapshots[0]!.threshold,0.7);
+  assert.ok(!JSON.stringify(snapshots).includes('synthetic-secret'));
+  assert.ok(!JSON.stringify(snapshots).includes('synthetic-instruction-token'));
+  const batch=positive.store.openOrCreateBatch(10)!;
+  assert.doesNotMatch(JSON.stringify(positive.store.prepareContext(batch)),/decisionId|assistant_preferences|threshold|0\.84/);
+  const timed=fixture(t,async()=>new Promise(()=>{}),{timeoutMs:10},{onInspection:snapshot=>snapshots.push(snapshot)});
+  timed.put('103');await waitFor(()=>snapshots.length===2);
+  assert.equal(snapshots[1]!.status,'timeout');assert.equal(timed.notifications,0);
+  assert.equal(timed.store.openOrCreateBatch(10),null);
+});
+
+test('Jev inspection callback failure cannot change trigger decisions',async t=>{
+  const f=fixture(t,async()=>answer([0.9]),{},{onInspection:()=>{throw new Error('synthetic observation failure');}});
+  f.put('104');await waitFor(()=>f.logs.some(line=>line.includes('context.inspection.decision_failed')));
+  assert.equal(f.notifications,1);assert.equal(f.store.getMessage('104')!.trigger,true);
+});
+
+test('Jev snapshots bound long candidate previews and split cancellation batches',async t=>{
+  const snapshots:ReplyDecisionSnapshot[]=[];
+  const f=fixture(t,async()=>answer([0.1]),{instructions:'合成说明'.repeat(1000)},{mergeMs:1000,onInspection:snapshot=>snapshots.push(snapshot)});
+  for(let i=0;i<20;i++)f.put(`bounded-${i}`,'合成长文本'.repeat(30000));
+  f.store.invalidateReplyDecisions('new');await waitFor(()=>snapshots.length===2);
+  assert.ok(snapshots.every(snapshot=>snapshot.status==='cancelled'&&snapshot.candidates.length<=10));
+  assert.ok(snapshots.every(snapshot=>Buffer.byteLength(JSON.stringify(snapshot))<256*1024));
+  assert.ok(snapshots.every(snapshot=>snapshot.candidates.every(candidate=>candidate.text.length<=1500)));
+  assert.equal(f.notifications,0);
 });
 
 test('pending decision does not make the instance busy or serialize ingestion behind network IO',async t=>{

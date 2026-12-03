@@ -40,12 +40,15 @@ import type { ChatRecallEvent } from './chat-context-contract.js';
 import { incomingRecall } from './incoming-recall.js';
 import { SkillSync } from './skill-sync.js';
 import type { SkillTools, WorkerSkillBundle, WorkerSkillManifest } from './skill-contract.js';
+import { ContextInspectorUpload } from './context-inspector-upload.js';
+import type { PromptPreview } from './context-inspector-contract.js';
 
 const logger = createLogger();
 
 function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdentity):WorkerRuntime {
   const secrets=[config.agentApiKey,config.replyDecision.apiKey,config.memory.apiKey,config.memory.embeddingApiKey,config.token,identity?.token,config.webSearch.provider!=='none'?config.webSearch.apiKey:'',config.tts.provider==='mimo'?config.tts.apiKey:'',...proxySecrets(config.networkProxy)].filter((value):value is string=>!!value);
   const logger=createLogger({secrets});
+  const inspection=identity?new ContextInspectorUpload(identity,logger,secrets):undefined;
   const imageNetwork=createNetworkClient(config.networkProxy,logger,'images');
   const speechNetwork=createNetworkClient(config.networkProxy,logger,'tts');
   const diagnostics=createNetworkClient(config.networkProxy,logger,'probe');
@@ -157,6 +160,8 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     },
   } : undefined;
   const agent = new PiRunner({
+    configRevision:config.configRevision,
+    ...(inspection?{onContextSnapshot:snapshot=>inspection.context(snapshot)}:{}),
     home: config.agentHome, workspace: config.workspace,
     timeoutMs: config.agentTimeoutMs, logger, model: config.agentModel ?? '',
     baseUrl: config.agentBaseUrl ?? '', apiKey: config.agentApiKey, api: config.agentApi,
@@ -199,7 +204,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
           }) };
         },
       },
-      recall: async batch => {
+      recallInspection: async batch => {
         const result = await buildMemoryRecall({
           memoryStore,
           embeddings,
@@ -216,7 +221,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
           semantic_candidates: result.stats.semanticCandidates,
           estimated_tokens: result.stats.estimatedTokens,
         });
-        return result.bundle ?? undefined;
+        return {bundle:result.bundle??undefined,inspection:result.inspection};
       },
     } : {}),
     onCompacted: info => memory?.onCompacted(info),
@@ -232,6 +237,9 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   const memoryReasoning = !memorySupportsReasoning || !memoryReasoningRaw || memoryReasoningRaw === 'none'
     ? 'off' : memoryReasoningRaw;
   const memoryRunner = new PiRunner({
+    configRevision:config.configRevision,
+    inspectionRequestIndex:runId=>memoryStore.contextRequestCount(runId),
+    ...(inspection?{onContextSnapshot:snapshot=>inspection.context(snapshot)}:{}),
     home: memoryHome, workspace: memoryWorkspace, model: config.memory.model || config.agentModel || '',
     baseUrl: config.memory.baseUrl || config.agentBaseUrl || '', apiKey: config.memory.apiKey ?? config.agentApiKey,
     api: config.agentApi, supportsReasoning: memorySupportsReasoning, reasoning: memoryReasoning, supportsImages: false,
@@ -280,7 +288,8 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   if(config.target.type==='group' && config.replyDecision.mode==='jev') {
     replyDecision=new ReplyDecisionCoordinator({store,config:config.replyDecision,
       configRevision:createHash('sha256').update(JSON.stringify(config.replyDecision)).digest('hex'),
-      logger,signal:controller.signal,fetch:decisionNetwork.fetch,notify:()=>processor.notify()});
+      logger,signal:controller.signal,fetch:decisionNetwork.fetch,notify:()=>processor.notify(),
+      ...(inspection?{onInspection:snapshot=>inspection.decision(snapshot),inspectionSecrets:secrets}:{})});
   }
   processor = new Processor({
     store, agent, sender: napcat, logger, batchSize: config.batchSize,
@@ -314,6 +323,24 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   napcat.start();
   plugins?.start();
   skillSync?.start();
+  let previewCache:PromptPreview|undefined,previewFlight:Promise<void>|undefined,previewReportedAt=0;
+  const refreshPreview=()=>{
+    if(!inspection||controller.signal.aborted||previewFlight||skillSync&&!skillSync.state.snapshotHash)return;
+    const hash=skillSync?.state.snapshotHash??'empty';
+    previewFlight=(async()=>{
+      try {
+        if(!previewCache||previewCache.currentSnapshotHash!==hash) {
+          const preview=await agent.previewPrompt({taskManagement:!!identity,recallEnabled:true});
+          if(controller.signal.aborted)return;
+          if((skillSync?.state.snapshotHash??'empty')!==hash)return;
+          previewCache={...preview,currentSnapshotHash:hash};previewReportedAt=0;
+        }
+        if(previewCache&&Date.now()-previewReportedAt>=30_000) { inspection.preview(previewCache);previewReportedAt=Date.now(); }
+      } catch { if(!controller.signal.aborted)logEvent(logger,'warn','context.inspection.preview_failed'); }
+    })().finally(()=>{previewFlight=undefined;});
+  };
+  const previewTimer=inspection?setInterval(refreshPreview,5000):undefined;
+  previewTimer?.unref();refreshPreview();
   const done=processor.run(controller.signal);
   memory.start();
   const savedSession = store.getSessionId();
@@ -337,8 +364,8 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
     cancelRun:runId=>processor.cancelRun(runId),
     probeNetwork:probeSignal=>probeNetwork(diagnostics,config.agentBaseUrl,AbortSignal.any([controller.signal,probeSignal])),
     stop:(beforeStoreClose)=>stopped??=(async()=>{
-      clearInterval(scheduleTimer);clearInterval(embeddingTimer);controller.abort();await napcat.stop();
-      try{await done;}finally{try{await replyDecision?.close();await plugins?.close();await skillSync?.close();await imageRecovery;await incomingImages.close();await memory.close();await memoryRecovery;await embeddings?.update(controller.signal).catch(()=>{});await scheduler?.close();scheduler?.flushEvents();await beforeStoreClose?.();scheduledStore?.close();embeddings?.close();memoryStore.close();store.close();}finally{signal.removeEventListener('abort',parentAbort);await Promise.all([imageNetwork.close(),speechNetwork.close(),diagnostics.close(),memoryNetwork.close(),decisionNetwork.close()]);}}
+      clearInterval(scheduleTimer);clearInterval(embeddingTimer);clearInterval(previewTimer);controller.abort();await napcat.stop();
+      try{await done;}finally{try{await replyDecision?.close();await plugins?.close();await previewFlight;await inspection?.close();await skillSync?.close();await imageRecovery;await incomingImages.close();await memory.close();await memoryRecovery;await embeddings?.update(controller.signal).catch(()=>{});await scheduler?.close();scheduler?.flushEvents();await beforeStoreClose?.();scheduledStore?.close();embeddings?.close();memoryStore.close();store.close();}finally{signal.removeEventListener('abort',parentAbort);await Promise.all([imageNetwork.close(),speechNetwork.close(),diagnostics.close(),memoryNetwork.close(),decisionNetwork.close()]);}}
     })(),
   };
 }

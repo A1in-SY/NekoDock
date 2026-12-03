@@ -23,8 +23,14 @@ import { workspacePath } from './pi-tools.js';
 import type { ContextCommit, ChatContextMessage, ChatRecallEvent } from './chat-context-contract.js';
 import { prepareModelImage } from './model-image.js';
 import { abortable } from './abortable.js';
+import type { ContextSnapshot, PromptPreview } from './context-inspector-contract.js';
 
 export interface PiRunnerOptions extends PiConfig {
+  configRevision?: number;
+  onContextSnapshot?: (snapshot: ContextSnapshot) => void;
+  /** Highest durable observation index for executions that resume across Worker restarts. */
+  inspectionRequestIndex?: (runId: string) => number;
+  recallInspection?: (batch: PendingBatch) => Promise<{ bundle?: unknown; inspection?: Record<string, unknown> }>;
   timeoutMs: number; logger: Logger; imageMaxBytes?: number; imageTimeoutMs?: number;
   presentationSecrets?:string[];
   imageFetch?: typeof globalThis.fetch;
@@ -103,6 +109,7 @@ export async function validatePiSession(home: string, session: string): Promise<
 export class PiRunner implements AgentRunner {
   readonly supportsContextCommits = true;
   private readonly recallListeners=new Set<(event:ChatRecallEvent)=>void>();
+  private readonly inspectionIndices=new Map<string,number>();
   constructor(readonly options: PiRunnerOptions) {}
 
   /** Persistent delivery belongs to the Worker; this only updates an already active run. */
@@ -204,57 +211,78 @@ export class PiRunner implements AgentRunner {
       if(!request||!sources.has(request.sourceMessageId))throw new Error('Skill operation requires a current reply-target message.');
       return this.options.skillTools!.manage(request,id,signal);
     }}:undefined;
-    let recalled: unknown;
-    if (batch.replyAllowed && this.options.recall) {
-      try { recalled = await this.options.recall(batch); }
+    let recalled: unknown; let memoryInspection: Record<string, unknown> | undefined;
+    if (batch.replyAllowed && (this.options.recallInspection || this.options.recall)) {
+      try {
+        if (this.options.recallInspection) { const result = await this.options.recallInspection(batch); recalled = result.bundle; memoryInspection = result.inspection; }
+        else recalled = await this.options.recall!(batch);
+      }
       catch { logEvent(this.options.logger, 'warn', 'memory.recall.failed'); }
     }
     const legacy = externalMessages?.length && !contextual ? JSON.parse(prompt) as {messages: unknown[]} : undefined;
     if (legacy) legacy.messages.push(...externalMessages!);
     preparation.end();
     await this.execute(batch.replyAllowed ? 'run' : 'append', session, legacy ? JSON.stringify(legacy) : prompt, attachments, onSession, signal,
-      batch.replyAllowed ? replies : undefined, observer,scoped,undefined,undefined,undefined,recalled,context,scopedSkills);
+      batch.replyAllowed ? replies : undefined, observer,scoped,undefined,undefined,undefined,recalled,context,scopedSkills,batch.runId,memoryInspection);
     return { messages: [] };
     } catch(error) {preparation.end(signal.aborted?'cancelled':'failed',error);throw error;}
     finally { releaseImages?.(); }
   }
 
-  async compact(session: string, signal: AbortSignal, observer?: RunObserver): Promise<void> {
-    await this.execute('compact', session, '', [], () => {}, signal, undefined, observer);
+  async compact(session: string, signal: AbortSignal, observer?: RunObserver, runId?:string): Promise<void> {
+    await this.execute('compact', session, '', [], () => {}, signal, undefined, observer,undefined,undefined,undefined,undefined,undefined,undefined,undefined,runId);
   }
 
   async runScheduled(input:ScheduledInput, tools:ScheduledExecutionTools, signal:AbortSignal, observer?:RunObserver, timeoutMs?:number):Promise<void> {
-    await this.execute('scheduled',null,JSON.stringify(input),[],()=>{},signal,tools,observer,undefined,input.context.taskState?tools:undefined,timeoutMs);
+    await this.execute('scheduled',null,JSON.stringify(input),[],()=>{},signal,tools,observer,undefined,input.context.taskState?tools:undefined,timeoutMs,undefined,undefined,undefined,undefined,input.invocation.runId);
   }
 
   async runMemory(input: MemoryBatch, tools: MemoryBatchTools, signal: AbortSignal, observer?: RunObserver): Promise<void> {
-    await this.execute('memory', null, JSON.stringify(memoryOrganizerInput(input)), [], () => {}, signal, undefined, observer, undefined, undefined, undefined, tools);
+    await this.execute('memory', null, JSON.stringify(memoryOrganizerInput(input)), [], () => {}, signal, undefined, observer, undefined, undefined, undefined, tools,undefined,undefined,undefined,input.jobId);
+  }
+
+  async previewPrompt(options: {taskManagement?:boolean;recallEnabled?:boolean} = {}): Promise<PromptPreview> {
+    const preview = await this.execute('preview',null,'',[],()=>{},new AbortController().signal,
+      options.recallEnabled ? {send:async()=>({accepted:true}),recall:async()=>{throw new Error('Preview cannot execute tools.');}} : undefined,
+      undefined,options.taskManagement === false ? undefined : {manage:async()=>{throw new Error('Preview cannot execute tools.');}},
+      undefined,Math.min(this.options.timeoutMs,15000),undefined,undefined,undefined,this.options.skillTools);
+    if (!preview) throw new Error('PI_PREVIEW_UNAVAILABLE');
+    return preview;
   }
 
   private async execute(operation: PiStart['operation'], session: string | null, prompt: string, images: PiStart['images'], onSession: (id: string) => void,
-    signal: AbortSignal, replies?: ReplyTools, observer?: RunObserver,tasks?:TaskTools,state?:ScheduledExecutionTools,timeoutMs?:number,memoryTools?:MemoryBatchTools,recalled?:unknown,context?:PiContextStart,scopedSkills?:SkillTools): Promise<void> {
+    signal: AbortSignal, replies?: ReplyTools, observer?: RunObserver,tasks?:TaskTools,state?:ScheduledExecutionTools,timeoutMs?:number,memoryTools?:MemoryBatchTools,recalled?:unknown,context?:PiContextStart,scopedSkills?:SkillTools,inspectionRunId?:string,memoryInspection?:Record<string,unknown>): Promise<PromptPreview|undefined> {
     signal.throwIfAborted();
-    if (operation !== 'append' && (!this.options.model.trim() || !this.options.baseUrl.trim())) {
+    if (operation !== 'append' && operation !== 'preview' && (!this.options.model.trim() || !this.options.baseUrl.trim())) {
       throw piFailure('PI_CONFIGURATION_REQUIRED', 'Configure both the model and provider base URL before generating or compacting.', []);
     }
     await mkdir(resolve(this.options.home, 'sessions'), { recursive: true, mode: 0o700 });
     if (session !== null) session = await validatePiSession(this.options.home, session);
     const runId = randomUUID(); const started = Date.now();
+    const observedRunId=inspectionRunId??runId;
+    let promptPreview:PromptPreview|undefined;
     const log = (level: 'info' | 'warn' | 'error', event: string, fields = {}) => logEvent(this.options.logger, level, event,
       { run_id: runId, operation, ...fields });
     const { logger: _logger, timeoutMs: _timeout, imageMaxBytes: _bytes, imageTimeoutMs: _imageTimeout, imageFetch: _imageFetch, prepareImages: _prepareImages, retainImages: _retainImages,
-      memoryRead, recall: _recall, skillTools: _skillTools, acquireSkills, onCompacted, onActivity, mediaRoot: _mediaRoot, presentationSecrets=[], ...configured } = this.options;
-    const skillSnapshot = (operation === 'run' || operation === 'scheduled') ? acquireSkills?.() : undefined;
+      memoryRead, recall: _recall, recallInspection:_recallInspection, onContextSnapshot, inspectionRequestIndex, configRevision=0,
+      skillTools: _skillTools, acquireSkills, onCompacted, onActivity, mediaRoot: _mediaRoot, presentationSecrets=[], ...configured } = this.options;
+    const skillSnapshot = (operation === 'run' || operation === 'scheduled' || operation === 'preview') ? acquireSkills?.() : undefined;
     const { skillsDir: _unusedSkillsDir, ...baseConfigured } = configured;
     const config = operation === 'memory'
       ? { ...baseConfigured, persona: '', supportsImages: false, allowCommands: false, allowFileWrites: false, webSearch: undefined }
       : operation === 'compact'
         ? baseConfigured
         : { ...baseConfigured, ...(skillSnapshot?.dir ? { skillsDir: skillSnapshot.dir } : {}) };
-    const reads = operation === 'memory' ? memoryTools : operation === 'run' ? memoryRead : undefined;
+    const reads = operation === 'memory' ? memoryTools : operation === 'run' || operation === 'preview' ? memoryRead : undefined;
     const system = operation === 'memory' ? await readFile(new URL('../../prompts/memory-consolidation.md', import.meta.url), 'utf8')
       : `${await readFile(BASE_INSTRUCTIONS_PATH, 'utf8')}\n\n${config.persona}`;
     log('info', 'agent.run.started', { resumed: session !== null, model: config.model, api: config.api });
+    let requestIndexOffset=this.inspectionIndices.get(observedRunId)??0;
+    if(inspectionRequestIndex)try {
+      const persisted=inspectionRequestIndex(observedRunId);
+      if(Number.isSafeInteger(persisted)&&persisted>=0&&persisted<Number.MAX_SAFE_INTEGER)requestIndexOffset=Math.max(requestIndexOffset,persisted);
+      else log('warn','context.inspection.invalid_request_index');
+    }catch{log('warn','context.inspection.failed');}
     try {
     await new Promise<void>((resolveRun, rejectRun) => {
       const child = fork(CHILD, [], { cwd: config.workspace, env: piEnvironment(), execArgv: [],
@@ -292,6 +320,21 @@ export class PiRunner implements AgentRunner {
       if (signal.aborted) abort();
       child.on('message', (raw: unknown) => {
         const message = raw as PiChildMessage;
+        // Snapshots never wait behind send ACKs, tool RPCs, or event persistence.
+        if(message?.type==='context-snapshot') {
+          try {
+            this.inspectionIndices.set(observedRunId,Math.max(this.inspectionIndices.get(observedRunId)??0,message.snapshot.requestIndex));
+            while(this.inspectionIndices.size>200)this.inspectionIndices.delete(this.inspectionIndices.keys().next().value!);
+            if(onContextSnapshot)void Promise.resolve(onContextSnapshot(message.snapshot)).catch(()=>log('warn','context.inspection.failed'));
+            const memory=message.snapshot.memory?.injected as {coreProfiles?:unknown[];items?:unknown[]}|undefined;
+            observer?.({type:'context.snapshot',payload:{inspectionRunId:observedRunId,hasContextSnapshot:true,requestCount:message.snapshot.requestIndex,
+              recalledMemoryCount:(memory?.coreProfiles?.length??0)+(memory?.items?.length??0),
+              loadedSkills:message.snapshot.skills.filter(skill=>skill.loaded).map(skill=>skill.name)}});
+          }catch{log('warn','context.inspection.failed');}
+          return;
+        }
+        if(message?.type==='prompt-preview') {promptPreview=message.preview;return;}
+        if(message?.type==='inspection-warning') {log('warn','context.inspection.failed');return;}
         queue = queue.then(async () => {
           if (!message || typeof message !== 'object') throw new Error('PI_INVALID_EVENT');
           if (message.type === 'network-log') {
@@ -427,11 +470,14 @@ export class PiRunner implements AgentRunner {
         });
       });
       post({ type: 'start', operation, config, session, prompt, system, images,taskManagement:!!tasks,taskState:!!state,
-        skillManagement: operation === 'run' && !!scopedSkills,
-        recallEnabled:operation==='run'&&!!replies?.recall,
+        inspection:{runId:observedRunId,configRevision,requestIndexOffset,
+          secrets:[...presentationSecrets,config.apiKey??'',...proxySecrets(config.networkProxy)],...(memoryInspection?{memory:memoryInspection}:{})},
+        skillManagement: (operation === 'run' || operation === 'preview') && !!scopedSkills,
+        recallEnabled:(operation==='run'||operation==='preview')&&!!replies?.recall,
         memoryRead: !!reads, ...(recalled === undefined ? {} : { recalledMemory: recalled }), ...(context ? {context} : {}) } satisfies PiStart);
       if(operation==='run')this.recallListeners.add(recallListener);
     });
+    return promptPreview;
     } finally { skillSnapshot?.release(); }
   }
 }

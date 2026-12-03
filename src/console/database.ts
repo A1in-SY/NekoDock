@@ -19,6 +19,7 @@ import { RunControls } from './run-controls.js';
 import { ModelPresets } from './model-presets.js';
 import { ConsoleSkills } from './skills.js';
 import { modelSettings } from '../model-preset-contract.js';
+import { ConsoleContextInspector } from './context-inspector.js';
 
 export interface RuntimeRecord {
   state: RuntimeState; connected: boolean; processing: boolean; drained: boolean; lastHeartbeat: number | null; error?: string;
@@ -50,6 +51,7 @@ export class ConsoleDatabase {
   readonly runControls: RunControls;
   readonly modelPresets: ModelPresets;
   readonly skills: ConsoleSkills;
+  readonly contextInspector: ConsoleContextInspector;
 
   constructor(path: string, keyPath: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -167,6 +169,19 @@ export class ConsoleDatabase {
       this.plugins = new ConsolePlugins(this.db,{requireBot:id=>this.requireBot(id),encrypt:value=>this.encrypt(value),decrypt:value=>this.decrypt(value),transaction:fn=>this.transaction(fn),change:(id,type)=>this.change(id,type)});
       this.pluginAssets = new ConsolePluginAssets(this.db,value=>createHmac('sha256',this.key).update('plugin-media\n'+value).digest('hex'));
       this.skills = new ConsoleSkills(this.db, {requireBot:id=>this.requireBot(id),listBots:()=>this.listBots(),encrypt:value=>this.encrypt(value),decrypt:value=>this.decrypt(value),transaction:fn=>this.transaction(fn),change:(id,type)=>this.change(id,type)});
+      this.contextInspector = new ConsoleContextInspector(this.db, {
+        requireBot: id => this.requireBot(id), transaction: fn => this.transaction(fn),
+        secrets: id => {
+          const bot = this.requireBot(id);
+          const revisions = this.db.prepare('SELECT config_cipher FROM config_revisions WHERE bot_id=?').all(id) as Array<{ config_cipher: string }>;
+          const values = revisions.flatMap(row => {
+            const config = this.decrypt(row.config_cipher) as BotSettings;
+            return SECRET_FIELDS.map(field => config[field]).filter((value): value is string => typeof value === 'string' && value.length > 0);
+          });
+          const connection = this.getNapcatConnection(bot.connectionId);
+          return [...values, bot.workerToken, ...(connection?.token ? [connection.token] : [])];
+        },
+      });
     } catch (error) { this.db.close(); throw error; }
   }
 

@@ -18,6 +18,8 @@ export interface RecallDependencies {
 
 export interface RecallResult {
   bundle: RecalledMemoryBundle | null;
+  /** Diagnostics travel only through the independent inspector, never in the injected bundle. */
+  inspection?: Record<string, unknown>;
   stats: {
     coreItems: number;
     detailItems: number;
@@ -155,14 +157,18 @@ export async function buildMemoryRecall(deps: RecallDependencies, batch: Pending
 
   const coreBudget = Math.min(1200, Math.max(200, Math.floor(budget * 0.4)));
   const coreProfiles: RecalledMemoryEntry[] = [];
+  const inspectedCore: Array<RecalledMemoryEntry & {memoryId:string}> = [];
+  const inspectedDetail: Array<RecalledMemoryEntry & {memoryId:string}> = [];
+  let omittedByBudget = 0;
   const selectedIds = new Set<string>();
   let usedTokens = 0;
   for (const item of coreRaw) {
     if (coreProfiles.length >= maxCoreItems) break;
     const entry = formatRecalledEntry(item, namesByUser);
     const tokens = estimateMemoryTokens(JSON.stringify(entry));
-    if (usedTokens + tokens > coreBudget) continue;
+    if (usedTokens + tokens > coreBudget) { omittedByBudget++; continue; }
     coreProfiles.push(entry);
+    inspectedCore.push({memoryId:item.id,...entry});
     selectedIds.add(item.id);
     usedTokens += tokens;
   }
@@ -195,8 +201,10 @@ export async function buildMemoryRecall(deps: RecallDependencies, batch: Pending
 
   // Reciprocal Rank Fusion with semantic priority and durability multipliers.
   const fused = new Map<string, { item: MemoryItem; score: number; kwScore: number; semScore: number }>();
+  const skippedRecentEvents = new Set<string>();
   const addCandidate = (item: MemoryItem, kind: 'kw' | 'sem', rank: number, rawScore: number) => {
-    if (selectedIds.has(item.id) || isRedundantRecentEvent(item)) return;
+    if (selectedIds.has(item.id)) return;
+    if (isRedundantRecentEvent(item)) { skippedRecentEvents.add(item.id); return; }
     let entry = fused.get(item.id);
     if (!entry) { entry = { item, score: 0, kwScore: 0, semScore: 0 }; fused.set(item.id, entry); }
     if (kind === 'sem') {
@@ -232,8 +240,9 @@ export async function buildMemoryRecall(deps: RecallDependencies, batch: Pending
     if (items.length >= maxDetailItems) break;
     const entry = formatRecalledEntry(candidate.item, namesByUser);
     const tokens = estimateMemoryTokens(JSON.stringify(entry));
-    if (usedTokens + tokens > budget) continue;
+    if (usedTokens + tokens > budget) { omittedByBudget++; continue; }
     items.push(entry);
+    inspectedDetail.push({memoryId:candidate.item.id,...entry});
     selectedIds.add(candidate.item.id);
     usedTokens += tokens;
   }
@@ -243,6 +252,14 @@ export async function buildMemoryRecall(deps: RecallDependencies, batch: Pending
     : null;
   return {
     bundle,
+    inspection: {
+      enabled:true, query, recallTokens:budget, estimatedTokens:usedTokens,
+      keywordCandidates:keywordHits.length, semanticCandidates:semanticHits.length,
+      vectorFallback:semanticFailed, semanticEnabled:!!deps.embeddings,
+      speakers:speakerIds.map(userId=>({userId,name:namesByUser.get(userId)})),
+      mentionedParticipants:[...mentionedIds].map(userId=>({userId,name:namesByUser.get(userId)})),
+      core:inspectedCore, detail:inspectedDetail, skippedRecentEvents:skippedRecentEvents.size, omittedByBudget,
+    },
     stats: {
       coreItems: coreProfiles.length,
       detailItems: items.length,

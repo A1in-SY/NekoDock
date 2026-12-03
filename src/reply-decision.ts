@@ -3,6 +3,9 @@ import type { ReplyDecisionConfig } from './reply-decision-contract.js';
 import type { BridgeStore } from './store.js';
 import type { ChatContextMessage } from './chat-context-contract.js';
 import type { IncomingMessage, Logger } from './types.js';
+import { randomUUID } from 'node:crypto';
+import { sanitizeInspection } from './context-inspector.js';
+import type { ReplyDecisionSnapshot } from './context-inspector-contract.js';
 
 export interface ReplyDecisionCandidate {
   messageId:string; conversationId:string; seq:number; configRevision:string; epoch:number; createdAt:number; expiresAt:number;
@@ -106,7 +109,8 @@ export class ReplyDecisionCoordinator {
   private readonly abort:()=>void;
 
   constructor(private readonly options:{store:BridgeStore;config:ReplyDecisionConfig;configRevision:string;logger:Logger;signal:AbortSignal;
-    fetch:typeof globalThis.fetch;notify:()=>void;now?:()=>number;mergeMs?:number}) {
+    fetch:typeof globalThis.fetch;notify:()=>void;now?:()=>number;mergeMs?:number;
+    onInspection?:(snapshot:ReplyDecisionSnapshot)=>void;inspectionSecrets?:readonly string[]}) {
     options.store.initializeReplyDecisions();
     this.unsubscribe=options.store.onReplyDecisionInvalidated(reason=>this.cancel(reason));
     this.abort=()=>{this.closed=true;options.store.invalidateReplyDecisions('stopped');};
@@ -120,7 +124,8 @@ export class ReplyDecisionCoordinator {
     const now=this.now(),candidate=store.createReplyDecision(message.messageId,this.options.configRevision,now,now+limits.lifetimeMs);
     if(!candidate)return;
     if(this.queue.length>=limits.queue) {
-      store.finishReplyDecision(candidate,'queue_full');logEvent(logger,'info','reply.decision.skipped',{message_ref:fingerprint(candidate.messageId),reason:'queue_full'});return;
+      store.finishReplyDecision(candidate,'queue_full');logEvent(logger,'info','reply.decision.skipped',{message_ref:fingerprint(candidate.messageId),reason:'queue_full'});
+      this.inspect([candidate],now,'queue_full');return;
     }
     this.queue.push(candidate);
     logEvent(logger,'info','reply.decision.queued',{message_ref:fingerprint(candidate.messageId)});
@@ -128,6 +133,23 @@ export class ReplyDecisionCoordinator {
   }
 
   private now():number{return this.options.now?.()??Date.now();}
+  private inspect(candidates:ReplyDecisionCandidate[],startedAt:number,status:ReplyDecisionSnapshot['status'],
+    input?:unknown,outcomes?:ReplyDecisionOutcome[],accepted:ReadonlySet<string>=new Set(),errorCode?:string):void {
+    if(!this.options.onInspection)return;
+    try {
+      const durationMs=Math.max(0,this.now()-startedAt);
+      const snapshot:ReplyDecisionSnapshot={schemaVersion:1,decisionId:randomUUID(),configRevision:this.options.configRevision,
+        startedAt,durationMs,model:this.options.config.model,threshold:this.options.config.threshold,status,
+        ...(errorCode?{errorCode}:{}),input:input??requestInput(this.options.store,candidates,this.options.config,startedAt),
+        candidates:candidates.map((candidate,index)=>({messageId:candidate.messageId,
+          text:safeText(this.options.store.getMessage(candidate.messageId)?.text??'',1500),
+          ...(outcomes?.[index]?{score:outcomes[index]!.score}:{}),triggered:accepted.has(candidate.messageId)}))};
+      setImmediate(()=>{
+        try { this.options.onInspection!(sanitizeInspection(snapshot,[this.options.config.apiKey??'',...(this.options.inspectionSecrets??[])])); }
+        catch { logEvent(this.options.logger,'warn','context.inspection.decision_failed'); }
+      });
+    } catch { logEvent(this.options.logger,'warn','context.inspection.decision_failed'); }
+  }
   private schedule():void {
     if(this.closed||this.suspended||this.timer||this.flight||!this.queue.length)return;
     this.timer=setTimeout(()=>{this.timer=undefined;const work=this.run();this.flight=work;
@@ -138,19 +160,26 @@ export class ReplyDecisionCoordinator {
   private cancel(reason:string):void {
     if(reason==='draining')this.suspended=true;
     if(this.timer)clearTimeout(this.timer);this.timer=undefined;
-    const count=this.queue.length;this.queue.length=0;
+    const cancelled=this.queue.splice(0),count=cancelled.length;
+    for(let offset=0;offset<count;offset+=limits.candidates)this.inspect(cancelled.slice(offset,offset+limits.candidates),this.now(),'cancelled',undefined,undefined,undefined,reason);
     this.request?.abort();
     if(count||this.request)logEvent(this.options.logger,'info','reply.decision.cancelled',{candidate_count:count,reason});
   }
 
   private async run():Promise<void> {
     const {store,config,logger}=this.options;
-    const candidates=store.claimReplyDecisions(this.queue.splice(0,limits.candidates),this.now());
+    const queued=this.queue.splice(0,limits.candidates);
+    const candidates=store.claimReplyDecisions(queued,this.now());
+    const claimed=new Set(candidates.map(candidate=>candidate.messageId));
+    const stale=queued.filter(candidate=>!claimed.has(candidate.messageId));
+    if(stale.length)this.inspect(stale,this.now(),'cancelled',undefined,undefined,undefined,'stale');
     if(!candidates.length)return;
     const started=this.now(),request=new AbortController();this.request=request;
     const signal=AbortSignal.any([request.signal,this.options.signal,AbortSignal.timeout(config.timeoutMs)]);
+    let input:unknown;
     try {
-      const body=JSON.stringify(requestInput(store,candidates,config,started));
+      input=requestInput(store,candidates,config,started);
+      const body=JSON.stringify(input);
       logEvent(logger,'info','reply.decision.started',{candidate_count:candidates.length,model:config.model});
       const result=await bounded((async()=>{
         const response=await this.options.fetch(`${config.baseUrl.replace(/\/+$/u,'')}/systemone`,{method:'POST',redirect:'error',
@@ -179,11 +208,14 @@ export class ReplyDecisionCoordinator {
         actual_model:typeof response?.model==='string'?response.model.slice(0,200):undefined,duration_ms:this.now()-started,
         input_tokens:typeof usage?.input_tokens==='number'?usage.input_tokens:undefined,output_tokens:typeof usage?.output_tokens==='number'?usage.output_tokens:undefined});
       if(allowed.length)this.options.notify();
+      this.inspect(candidates,started,'completed',input,outcomes,accepted);
     } catch(error) {
       const reason=signal.aborted?(this.closed||request.signal.aborted?'cancelled':'timeout'):error instanceof DecisionError?error.code:'network_error';
       for(const candidate of candidates)store.finishReplyDecision(candidate,reason);
       logEvent(logger,reason==='cancelled'?'info':'warn','reply.decision.failed',{candidate_count:candidates.length,reason,
         ...(error instanceof DecisionError?{http_status:error.httpStatus}:{}),duration_ms:this.now()-started});
+      this.inspect(candidates,started,reason==='network_error'?'http_error':reason as ReplyDecisionSnapshot['status'],input,undefined,undefined,
+        error instanceof DecisionError&&error.httpStatus?`HTTP_${error.httpStatus}`:reason);
     } finally {if(this.request===request)this.request=undefined;}
   }
 

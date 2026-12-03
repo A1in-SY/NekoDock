@@ -78,6 +78,7 @@ export class MemoryStore {
       CREATE TABLE IF NOT EXISTS memory_triggers(trigger_key TEXT PRIMARY KEY,job_id TEXT,time INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS memory_receipts(id TEXT PRIMARY KEY,request_hash TEXT NOT NULL,result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS memory_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,job_id TEXT NOT NULL,time INTEGER NOT NULL,type TEXT NOT NULL,payload_json TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS memory_context_requests ON memory_events(job_id) WHERE type='context.snapshot';
       CREATE VIRTUAL TABLE IF NOT EXISTS memory_source_fts USING fts5(source_id UNINDEXED,tokens);
       CREATE VIRTUAL TABLE IF NOT EXISTS memory_item_fts USING fts5(memory_id UNINDEXED,tokens);
     `);
@@ -166,6 +167,15 @@ export class MemoryStore {
   event(jobId:string,type:string,payload:Record<string,unknown>):void {
     if(!text(jobId,200)||!text(type,100)||Buffer.byteLength(JSON.stringify(payload))>128*1024)throw new Error('MEMORY_EVENT_INVALID');
     this.tx(()=>this.emit(jobId,type,payload));
+  }
+  /** Resume observation numbering from the job log without adding it to memory input. */
+  contextRequestCount(jobId:string):number {
+    const result=this.db.prepare(`SELECT COALESCE(MAX(CASE
+      WHEN json_type(payload_json,'$.requestCount')='integer'
+        AND json_extract(payload_json,'$.requestCount') BETWEEN 0 AND 9007199254740990
+      THEN json_extract(payload_json,'$.requestCount') ELSE 0 END),0) AS count
+      FROM memory_events WHERE job_id=? AND type='context.snapshot'`).get(jobId)!;
+    return Number(result.count);
   }
   initialize(enabled:boolean):void {
     this.tx(()=>{

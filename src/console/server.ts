@@ -29,6 +29,7 @@ import type { ActivityOwner } from './activities.js';
 import { beginActivity, withActivityReporter } from '../activity.js';
 import { SKILL_LIMITS } from '../skill-contract.js';
 import { extractSkillZip } from '../skill-zip.js';
+import type { PromptPreviewResponse } from '../context-inspector-contract.js';
 
 export interface ConsoleOptions {
  dataDir:string; docker:DockerClient; staticDir?:string; timers?:boolean; logPollMs?:number; conversationHeartbeatMs?:number;
@@ -229,6 +230,31 @@ export async function createConsole(options:ConsoleOptions){
   logEvent(logger,'info','console.lifecycle_requested',{botId:req.params.id,action});return reply.code(202).send({accepted:true});
  });
  app.get<{Params:{id:string};Querystring:{before?:string;limit?:string}}>('/api/bots/:id/conversation',async(req)=>db.getConversation(req.params.id,req.query.before?numeric(req.query.before,0):undefined,numeric(req.query.limit,100)));
+ app.get<{Params:{id:string}}>('/api/bots/:id/context-runs',async(req,reply)=>{
+  if(!db.getBot(req.params.id))return reply.code(404).send({error:'实例不存在'});
+  return db.contextInspector.runs(req.params.id);
+ });
+ app.get<{Params:{id:string;runId:string}}>('/api/bots/:id/runs/:runId/context',async(req,reply)=>{
+  if(!db.getBot(req.params.id))return reply.code(404).send({error:'实例不存在'});
+  return db.contextInspector.contexts(req.params.id,req.params.runId);
+ });
+ app.get<{Params:{id:string};Querystring:{messageId?:string;before?:string;limit?:string}}>('/api/bots/:id/reply-decisions',async(req,reply)=>{
+  if(!db.getBot(req.params.id))return reply.code(404).send({error:'实例不存在'});
+  return db.contextInspector.decisions(req.params.id,{messageId:req.query.messageId,before:req.query.before===undefined?undefined:numeric(req.query.before,0),limit:numeric(req.query.limit,50)});
+ });
+ app.get<{Params:{id:string}}>('/api/bots/:id/prompt-preview',async(req,reply)=>{
+  const bot=db.getBot(req.params.id);if(!bot)return reply.code(404).send({error:'实例不存在'});
+  const runtime=db.getRuntime(bot.id),cached=db.contextInspector.preview(bot.id),skills=db.skills.botView(bot.id).sync;
+  const stopped=bot.desiredState!=='running'||runtime.state!=='running';
+  const alive=!!runtime.lastHeartbeat&&Date.now()-runtime.lastHeartbeat<20_000;
+  const matching=!!cached.preview&&cached.preview.configRevision===bot.appliedRevision
+   &&cached.preview.currentSnapshotHash===skills.appliedHash;
+  const fresh=!!cached.updatedAt&&Date.now()-cached.updatedAt<120_000;
+  const status:PromptPreviewResponse['status']=stopped?'stopped':!alive||!matching||!fresh?'unavailable'
+   :bot.desiredRevision!==bot.appliedRevision||!skills.synced?'pending':'current';
+  const result:PromptPreviewResponse={preview:!stopped&&alive&&matching&&fresh?cached.preview:null,source:'worker',status,desiredRevision:bot.desiredRevision,appliedRevision:bot.appliedRevision};
+  return result;
+ });
  app.post<{Params:{id:string;runId:string}}>('/api/bots/:id/runs/:runId/cancel',async(req,reply)=>{
   const result=db.runControls.request(req.params.id,req.params.runId,object(req.body).requestId);
   changes();runControls.notify(req.params.id);return reply.code(202).send(result);
@@ -326,6 +352,15 @@ export async function createConsole(options:ConsoleOptions){
  async function worker(req:FastifyRequest<{Params:{id:string}}>){
   const value=req.headers.authorization;if(!value?.startsWith('Bearer ')||!db.verifyWorkerToken(req.params.id,value.slice(7)))throw Object.assign(new Error('Worker 身份验证失败'),{statusCode:401});
  }
+ app.post<{Params:{id:string}}>('/internal/workers/:id/context-snapshots',{bodyLimit:5*1024*1024},async(req)=>{
+  await worker(req);return db.contextInspector.ingestContexts(req.params.id,object(req.body).snapshots);
+ });
+ app.post<{Params:{id:string}}>('/internal/workers/:id/reply-decisions',{bodyLimit:5*1024*1024},async(req)=>{
+  await worker(req);return db.contextInspector.ingestDecisions(req.params.id,object(req.body).decisions);
+ });
+ app.post<{Params:{id:string}}>('/internal/workers/:id/prompt-preview',{bodyLimit:2*1024*1024},async(req)=>{
+  await worker(req);return db.contextInspector.ingestPreview(req.params.id,object(req.body).preview);
+ });
  const runner=(req:FastifyRequest)=>{const given=req.headers.authorization?.replace(/^Bearer /u,'')??'';if(given.length!==pluginRunnerToken.length||!timingSafeEqual(Buffer.from(given),Buffer.from(pluginRunnerToken)))throw Object.assign(new Error('插件运行器身份验证失败'),{statusCode:401});};
  const runnerObservations=(jobId:string,lease:string,input:unknown)=>{
   const {row}=db.plugins.leased(jobId,lease),body=object(input);
@@ -509,6 +544,7 @@ export async function createConsole(options:ConsoleOptions){
    catch{logEvent(logger,'warn','console.metrics_compact_failed',{duration_ms:Math.round((performance.now()-started)*1000)/1000});}
   });
   every(60000,()=>{void db.pluginAssets.cleanup(pluginAssetsRoot).catch(()=>logEvent(logger,'warn','plugin.assets.cleanup_failed'));});
+  every(60000,()=>{try{db.contextInspector.cleanup();}catch{logEvent(logger,'warn','console.context_inspector_cleanup_failed');}});
  }
  app.addHook('preClose',async()=>{for(const timer of timers)clearInterval(timer);logs.close();conversations.close();runControls.close();for(const stream of streams)stream.response.end();await inspections.close();await gateway.close();await incomingImages.close();});
  app.addHook('onClose',async()=>{for(const timer of timers)clearInterval(timer);for(const stream of streams)stream.response.end();db.close();metrics.close();});
