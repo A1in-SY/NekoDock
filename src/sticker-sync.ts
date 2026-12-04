@@ -26,6 +26,9 @@ export class StickerSync {
   readonly blobsDir: string;
   private readonly indexPath: string;
   private manifest: WorkerStickerManifest | undefined;
+  private reportedHash: string | null = null;
+  private reportedCount = -1;
+  private needsGc = true;
   private flight: Promise<void> | undefined;
   private timer: NodeJS.Timeout | undefined;
   private readonly controller = new AbortController();
@@ -105,7 +108,9 @@ export class StickerSync {
       try {
         const next = await this.options.fetchManifest(combined);
         this.validate(next);
-        if (next.snapshotHash !== this.manifest?.snapshotHash) {
+        const changed = next.snapshotHash !== this.manifest?.snapshotHash;
+        if (changed) {
+          this.needsGc = true;
           for (const sticker of next.stickers) {
             combined.throwIfAborted();
             try { this.read(sticker); continue; } catch { /* Fetch missing or damaged blobs. */ }
@@ -132,9 +137,18 @@ export class StickerSync {
           this.manifest = structuredClone(next);
           logEvent(this.options.logger, 'info', 'stickers.snapshot.applied', { snapshot_hash: next.snapshotHash, count: next.stickers.length });
         }
-        await this.gc();
-        if (!combined.aborted) await this.options.reportApplied?.({ snapshotHash: next.snapshotHash, count: next.stickers.length }, combined);
+        if (this.needsGc) {
+          await this.gc();
+          this.needsGc = false;
+        }
+        if (!combined.aborted && this.options.reportApplied
+          && (this.reportedHash !== next.snapshotHash || this.reportedCount !== next.stickers.length)) {
+          await this.options.reportApplied({ snapshotHash: next.snapshotHash, count: next.stickers.length }, combined);
+          this.reportedHash = next.snapshotHash;
+          this.reportedCount = next.stickers.length;
+        }
       } catch {
+        this.needsGc = true;
         if (!combined.aborted) logEvent(this.options.logger, 'warn', 'stickers.sync.failed');
       }
     })().finally(() => { this.flight = undefined; });

@@ -40,7 +40,11 @@ export async function createChatCheckpoint(event: SessionBeforeCompactEvent, con
       if (event.signal.aborted) throw error;
       throw Object.assign(error instanceof Error ? error : new Error('Chat checkpoint model request failed.'), {modelFailure:true});
     });
-  observation?.finish(response.stopReason==='error'?'failed':response.stopReason==='aborted'?'cancelled':'completed',response);
+  observation?.finish(
+    response.stopReason === 'aborted' ? 'cancelled'
+      : ['error', 'length', 'deferred', 'pending'].includes(response.stopReason) ? 'failed' : 'completed',
+    response,
+  );
   if (response.stopReason !== 'stop' || response.content.some(part => part.type === 'toolCall')) {
     throw Object.assign(new Error(response.stopReason === 'error' && response.errorMessage
       ? response.errorMessage : 'Chat checkpoint generation did not complete successfully.'),

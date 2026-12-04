@@ -71,6 +71,7 @@ test("task detail coalesces cumulative thinking and tools while retaining script
     { type: "script.output", time: 4, payload: { text: "script output" } },
     { type: "tool.completed", time: 5, payload: { itemId: "tool-one", result: "found" } },
     { type: "thinking.updated", time: 6, payload: { itemId: "model-two", text: "second partial", status: "in_progress", truncated: true } },
+    { type: "context.snapshot", time: 6.5, payload: { requestIndex: 1, model: "example" } },
     { type: "delivery.acknowledged", time: 7, payload: {} },
   ];
   const previous = structuredClone(events);

@@ -1,7 +1,7 @@
 import {inspectSticker} from '../sticker-package.js';
 import {STICKER_LIMITS} from '../sticker-contract.js';
 import {normalizeReactionEmoji,parseReactionNotice} from '../reaction-contract.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { isMp3Snapshot } from '../audio.js';
@@ -201,10 +201,11 @@ export class NapcatGateway {
     if(packet?.post_type==='notice'&&packet.notice_type==='group_msg_emoji_like'){
       const groupId=id(packet.group_id);if(!groupId||id(packet.self_id)!==upstream.status.accountId)return;
       const reaction=parseReactionNotice(packet,{type:'group',id:groupId});if(!reaction)return;
+      const reactionHash = createHash('sha256').update(JSON.stringify([reaction.messageId, reaction.userId, reaction.action, reaction.time, reaction.likes])).digest('hex').slice(0, 24);
       for(const botId of this.routes.get(`${connectionId}:group:${groupId}`)??[]){
         const bot=this.db.getBot(botId);if(!bot||bot.desiredState!=='running'||bot.connectionId!==connectionId)continue;
-        // Independent notification identities preserve repeated changes to the same message.
-        this.db.enqueueNapcatEvent(botId,event,`reaction:${connectionId}:${randomUUID()}`);
+        // Distinct user/emoji changes on the same message get independent deterministic keys.
+        this.db.enqueueNapcatEvent(botId,event,`reaction:${connectionId}:${reactionHash}`);
         const stream=this.streams.get(botId);if(stream)this.pump(stream);
       }return;
     }
@@ -581,7 +582,8 @@ function validateSend(input: unknown, imageMaxBytes: number, voiceMaxBytes: numb
   }
   if(kind==='reaction'){
     if(targetType!=='group'||!id(value.messageId)||typeof value.emojiId!=='string'||typeof value.set!=='boolean')return null;
-    try{normalizeReactionEmoji(value.emojiId);}catch{return null;}return value as NapcatSendRequest;
+    try{if(normalizeReactionEmoji(value.emojiId).emojiId!==value.emojiId)return null;}catch{return null;}
+    return value as NapcatSendRequest;
   }
   if(kind==='sticker'&&(typeof value.summary!=='string'||value.summary.length>32))return null;
   if (kind === 'text') return typeof value.text === 'string' && value.text.length > 0 && value.text.length <= 1000000

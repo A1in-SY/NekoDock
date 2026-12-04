@@ -35,6 +35,7 @@ export class ConsoleContextInspector {
       CREATE TABLE IF NOT EXISTS context_snapshots (
         bot_id TEXT NOT NULL REFERENCES bots(id), run_id TEXT NOT NULL, request_index INTEGER NOT NULL,
         started_at INTEGER NOT NULL, body BLOB NOT NULL, bytes INTEGER NOT NULL,
+        operation TEXT, model TEXT, config_revision INTEGER,
         PRIMARY KEY(bot_id,run_id,request_index)
       );
       CREATE INDEX IF NOT EXISTS context_snapshots_time ON context_snapshots(bot_id,started_at);
@@ -53,6 +54,10 @@ export class ConsoleContextInspector {
         bot_id TEXT PRIMARY KEY REFERENCES bots(id), updated_at INTEGER NOT NULL, body BLOB NOT NULL, bytes INTEGER NOT NULL
       );
     `);
+    const columns = db.prepare('PRAGMA table_info(context_snapshots)').all() as Array<{ name: string }>;
+    for (const [name, type] of [['operation', 'TEXT'], ['model', 'TEXT'], ['config_revision', 'INTEGER']] as const) {
+      if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE context_snapshots ADD COLUMN ${name} ${type}`);
+    }
     this.cleanup();
   }
 
@@ -60,9 +65,8 @@ export class ConsoleContextInspector {
     return JSON.parse(gunzipSync(row.body, { maxOutputLength: INSPECTION_LIMITS.snapshotBytes }).toString('utf8')) as T;
   }
 
-  private async encode(botId: string, value: unknown, maxBytes: number): Promise<Buffer> {
-    const safe = sanitizeInspection(value, this.host.secrets(botId));
-    const body = Buffer.from(JSON.stringify(safe));
+  private async compressSafe(value: unknown, maxBytes: number): Promise<Buffer> {
+    const body = Buffer.from(JSON.stringify(value));
     if (body.length > maxBytes) throw new Error('请求透视记录超过体积上限');
     return compress(body);
   }
@@ -70,20 +74,25 @@ export class ConsoleContextInspector {
   async ingestContexts(botId: string, values: unknown): Promise<{ ok: true }> {
     this.host.requireBot(botId);
     if (!Array.isArray(values) || values.length > 4) throw new Error('请求上下文快照批次无效');
+    const secrets = this.host.secrets(botId);
     const rows: Array<{ value: ContextSnapshot; body: Buffer }> = [];
     for (const input of values) {
-      const value = sanitizeInspection(input, this.host.secrets(botId));
-      if (!record(value) || value.schemaVersion !== 1 || !identity(value.runId) || !Number.isSafeInteger(value.requestIndex) || (value.requestIndex as number) < 1 ||
-        !['run', 'scheduled', 'memory', 'compact'].includes(String(value.operation)) || !timestamp(value.startedAt) ||
-        !['completed', 'failed', 'cancelled'].includes(String(value.status)) || typeof value.systemPrompt !== 'string' || !Array.isArray(value.messages) || !Array.isArray(value.tools) || !Array.isArray(value.sections) || !Array.isArray(value.skills)) {
+      const value = sanitizeInspection(input, secrets);
+      if (!record(value) || value.schemaVersion !== 1 || !identity(value.runId) || !Number.isSafeInteger(value.requestIndex) || (value.requestIndex as number) < 1
+        || !['run', 'scheduled', 'memory', 'compact'].includes(String(value.operation)) || !timestamp(value.startedAt)
+        || !['completed', 'failed', 'cancelled'].includes(String(value.status)) || typeof value.systemPrompt !== 'string'
+        || typeof value.model !== 'string' || !Number.isSafeInteger(value.configRevision) || (value.configRevision as number) < 0
+        || !Array.isArray(value.messages) || !Array.isArray(value.tools) || !Array.isArray(value.sections) || !Array.isArray(value.skills)) {
         throw new Error('请求上下文快照无效');
       }
-      rows.push({ value: value as unknown as ContextSnapshot, body: await this.encode(botId, value, INSPECTION_LIMITS.snapshotBytes) });
+      rows.push({ value: value as unknown as ContextSnapshot, body: await this.compressSafe(value, INSPECTION_LIMITS.snapshotBytes) });
     }
     this.host.transaction(() => {
       this.host.requireBot(botId);
-      for (const { value, body } of rows) this.db.prepare('INSERT INTO context_snapshots(bot_id,run_id,request_index,started_at,body,bytes) VALUES(?,?,?,?,?,?) ON CONFLICT(bot_id,run_id,request_index) DO NOTHING')
-        .run(botId, value.runId, value.requestIndex, value.startedAt, body, body.length);
+      for (const { value, body } of rows) {
+        this.db.prepare('INSERT INTO context_snapshots(bot_id,run_id,request_index,started_at,body,bytes,operation,model,config_revision) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(bot_id,run_id,request_index) DO NOTHING')
+          .run(botId, value.runId, value.requestIndex, value.startedAt, body, body.length, value.operation, value.model, value.configRevision);
+      }
       this.trim(botId);
     });
     return { ok: true };
@@ -92,46 +101,61 @@ export class ConsoleContextInspector {
   contexts(botId: string, runId: string): { snapshots: ContextSnapshot[] } {
     this.host.requireBot(botId);
     if (!identity(runId)) throw new Error('请求轮次标识无效');
-    this.trim(botId);
-    const rows = this.db.prepare('SELECT body FROM context_snapshots WHERE bot_id=? AND run_id=? ORDER BY request_index').all(botId, runId) as unknown as StoredRow[];
+    const cutoff = Date.now() - INSPECTION_LIMITS.retentionMs;
+    const rows = this.db.prepare('SELECT body FROM context_snapshots WHERE bot_id=? AND run_id=? AND started_at>=? ORDER BY request_index').all(botId, runId, cutoff) as unknown as StoredRow[];
     return { snapshots: rows.map(row => this.decode<ContextSnapshot>(row)) };
   }
 
   runs(botId: string): { runs: ContextRunSummary[] } {
     this.host.requireBot(botId);
-    this.trim(botId);
-    // Decode only one request per retained run; response bodies contain metadata alone.
-    const rows = this.db.prepare(`SELECT r.run_id,r.started_at,r.request_count,c.body FROM (
-      SELECT run_id,MIN(started_at) AS started_at,MAX(started_at) AS latest_at,COUNT(*) AS request_count,MAX(request_index) AS last_index
-      FROM context_snapshots WHERE bot_id=? GROUP BY run_id ORDER BY latest_at DESC,run_id DESC LIMIT ?
-    ) r JOIN context_snapshots c ON c.bot_id=? AND c.run_id=r.run_id AND c.request_index=r.last_index
-      ORDER BY r.latest_at DESC,r.run_id DESC`).all(botId, INSPECTION_LIMITS.runs, botId) as unknown as Array<StoredRow & { run_id: string; started_at: number; request_count: number }>;
-    return { runs: rows.map(row => {
-      const latest = this.decode<ContextSnapshot>(row);
-      return { runId: row.run_id, operation: latest.operation, startedAt: row.started_at, requestCount: row.request_count, model: latest.model, configRevision: latest.configRevision };
-    }) };
+    const cutoff = Date.now() - INSPECTION_LIMITS.retentionMs;
+    const rows = this.db.prepare(`SELECT r.run_id,r.started_at,r.request_count,c.operation,c.model,c.config_revision,
+      CASE WHEN c.operation IS NULL THEN c.body ELSE NULL END AS body
+      FROM (
+        SELECT run_id,MIN(started_at) AS started_at,MAX(started_at) AS latest_at,COUNT(*) AS request_count,MAX(request_index) AS last_index
+        FROM context_snapshots WHERE bot_id=? AND started_at>=? GROUP BY run_id ORDER BY latest_at DESC,run_id DESC LIMIT ?
+      ) r JOIN context_snapshots c ON c.bot_id=? AND c.run_id=r.run_id AND c.request_index=r.last_index
+      ORDER BY r.latest_at DESC,r.run_id DESC`).all(botId, cutoff, INSPECTION_LIMITS.runs, botId) as unknown as Array<{
+      run_id: string; started_at: number; request_count: number;
+      operation: ContextSnapshot['operation'] | null; model: string | null; config_revision: number | null; body: Uint8Array | null;
+    }>;
+    return {
+      runs: rows.map(row => {
+        if (row.operation && row.model !== null && row.config_revision !== null) {
+          return { runId: row.run_id, operation: row.operation, startedAt: row.started_at, requestCount: row.request_count, model: row.model, configRevision: row.config_revision };
+        }
+        const latest = this.decode<ContextSnapshot>({ body: row.body! });
+        return { runId: row.run_id, operation: latest.operation, startedAt: row.started_at, requestCount: row.request_count, model: latest.model, configRevision: latest.configRevision };
+      }),
+    };
   }
 
   async ingestDecisions(botId: string, values: unknown): Promise<{ ok: true }> {
     this.host.requireBot(botId);
     if (!Array.isArray(values) || values.length > 20) throw new Error('请求判定快照批次无效');
+    const secrets = this.host.secrets(botId);
     const rows: Array<{ value: ReplyDecisionSnapshot; body: Buffer }> = [];
     for (const input of values) {
-      const value = sanitizeInspection(input, this.host.secrets(botId));
-      if (!record(value) || value.schemaVersion !== 1 || !identity(value.decisionId) || !timestamp(value.startedAt) ||
-        !['completed', 'timeout', 'http_error', 'invalid_response', 'cancelled', 'queue_full'].includes(String(value.status)) ||
-        !Array.isArray(value.candidates) || value.candidates.length > 50 || value.candidates.some(candidate => !record(candidate) || !identity(candidate.messageId) ||
-          typeof candidate.text !== 'string' || typeof candidate.triggered !== 'boolean' || candidate.score !== undefined && (typeof candidate.score !== 'number' || !Number.isFinite(candidate.score) || candidate.score < 0 || candidate.score > 1))) {
+      const value = sanitizeInspection(input, secrets);
+      if (!record(value) || value.schemaVersion !== 1 || !identity(value.decisionId) || !timestamp(value.startedAt)
+        || !['completed', 'timeout', 'http_error', 'invalid_response', 'cancelled', 'queue_full'].includes(String(value.status))
+        || !Array.isArray(value.candidates) || value.candidates.length > 50 || value.candidates.some(candidate => !record(candidate) || !identity(candidate.messageId)
+          || typeof candidate.text !== 'string' || typeof candidate.triggered !== 'boolean'
+          || (candidate.score !== undefined && (typeof candidate.score !== 'number' || !Number.isFinite(candidate.score) || candidate.score < 0 || candidate.score > 1)))) {
         throw new Error('请求判定快照无效');
       }
-      rows.push({ value: value as unknown as ReplyDecisionSnapshot, body: await this.encode(botId, value, INSPECTION_LIMITS.decisionBytes) });
+      rows.push({ value: value as unknown as ReplyDecisionSnapshot, body: await this.compressSafe(value, INSPECTION_LIMITS.decisionBytes) });
     }
     this.host.transaction(() => {
       this.host.requireBot(botId);
       for (const { value, body } of rows) {
         const inserted = this.db.prepare('INSERT INTO reply_decision_snapshots(bot_id,decision_id,started_at,body,bytes) VALUES(?,?,?,?,?) ON CONFLICT(bot_id,decision_id) DO NOTHING')
           .run(botId, value.decisionId, value.startedAt, body, body.length);
-        if (inserted.changes) for (const candidate of value.candidates) this.db.prepare('INSERT OR IGNORE INTO reply_decision_messages(bot_id,decision_id,message_id) VALUES(?,?,?)').run(botId, value.decisionId, candidate.messageId);
+        if (inserted.changes) {
+          for (const candidate of value.candidates) {
+            this.db.prepare('INSERT OR IGNORE INTO reply_decision_messages(bot_id,decision_id,message_id) VALUES(?,?,?)').run(botId, value.decisionId, candidate.messageId);
+          }
+        }
       }
       this.trim(botId);
     });
@@ -142,23 +166,30 @@ export class ConsoleContextInspector {
     this.host.requireBot(botId);
     if (options.messageId !== undefined && !identity(options.messageId)) throw new Error('请求消息标识无效');
     const limit = options.limit ?? 50;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || options.before !== undefined && (!Number.isSafeInteger(options.before) || options.before < 1)) throw new Error('分页参数无效');
-    this.trim(botId);
-    const rows = this.db.prepare(`SELECT d.seq,d.body FROM reply_decision_snapshots d WHERE d.bot_id=?
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || (options.before !== undefined && (!Number.isSafeInteger(options.before) || options.before < 1))) throw new Error('分页参数无效');
+    const cutoff = Date.now() - INSPECTION_LIMITS.retentionMs;
+    const rows = this.db.prepare(`SELECT d.seq,d.body FROM reply_decision_snapshots d WHERE d.bot_id=? AND d.started_at>=?
       AND (? IS NULL OR d.seq<?) AND (? IS NULL OR EXISTS(SELECT 1 FROM reply_decision_messages m WHERE m.bot_id=d.bot_id AND m.decision_id=d.decision_id AND m.message_id=?))
-      ORDER BY d.seq DESC LIMIT ?`).all(botId, options.before ?? null, options.before ?? null, options.messageId ?? null, options.messageId ?? null, limit + 1) as unknown as Array<StoredRow & { seq: number }>;
+      ORDER BY d.seq DESC LIMIT ?`).all(botId, cutoff, options.before ?? null, options.before ?? null, options.messageId ?? null, options.messageId ?? null, limit + 1) as unknown as Array<StoredRow & { seq: number }>;
     const page = rows.slice(0, limit);
     return { decisions: page.map(row => this.decode<ReplyDecisionSnapshot>(row)), nextBefore: rows.length > limit ? page.at(-1)!.seq : null };
   }
 
   async ingestPreview(botId: string, value: unknown): Promise<{ ok: true }> {
     this.host.requireBot(botId);
-    if (!record(value) || value.schemaVersion !== 1 || !timestamp(value.generatedAt) || typeof value.systemPrompt !== 'string' || !Number.isSafeInteger(value.configRevision) || (value.configRevision as number) < 1 ||
-      !Array.isArray(value.sections) || !Array.isArray(value.skills) || !Array.isArray(value.tools)) throw new Error('请求 Prompt 预览无效');
-    const body = await this.encode(botId, value, INSPECTION_LIMITS.snapshotBytes);
-    this.db.prepare('INSERT INTO prompt_previews(bot_id,updated_at,body,bytes) VALUES(?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET updated_at=excluded.updated_at,body=excluded.body,bytes=excluded.bytes')
-      .run(botId, Date.now(), body, body.length);
-    this.trim(botId);
+    const safe = sanitizeInspection(value, this.host.secrets(botId));
+    if (!record(safe) || safe.schemaVersion !== 1 || !timestamp(safe.generatedAt) || typeof safe.systemPrompt !== 'string'
+      || !Number.isSafeInteger(safe.configRevision) || (safe.configRevision as number) < 1
+      || !Array.isArray(safe.sections) || !Array.isArray(safe.skills) || !Array.isArray(safe.tools)) {
+      throw new Error('请求 Prompt 预览无效');
+    }
+    const body = await this.compressSafe(safe, INSPECTION_LIMITS.snapshotBytes);
+    this.host.transaction(() => {
+      this.host.requireBot(botId);
+      this.db.prepare('INSERT INTO prompt_previews(bot_id,updated_at,body,bytes) VALUES(?,?,?,?) ON CONFLICT(bot_id) DO UPDATE SET updated_at=excluded.updated_at,body=excluded.body,bytes=excluded.bytes')
+        .run(botId, Date.now(), body, body.length);
+      this.trim(botId);
+    });
     return { ok: true };
   }
 
@@ -170,7 +201,10 @@ export class ConsoleContextInspector {
 
   cleanup(now = Date.now()): void {
     const botIds = this.db.prepare('SELECT bot_id FROM context_snapshots UNION SELECT bot_id FROM reply_decision_snapshots UNION SELECT bot_id FROM prompt_previews').all() as Array<{ bot_id: string }>;
-    for (const row of botIds) this.trim(row.bot_id, now);
+    if (!botIds.length) return;
+    this.host.transaction(() => {
+      for (const row of botIds) this.trim(row.bot_id, now);
+    });
   }
 
   private trim(botId: string, now = Date.now()): void {

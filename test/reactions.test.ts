@@ -31,7 +31,9 @@ test('question reactions normalize to the QQ-supported ID while legacy history k
 test('private settings project no reaction access and Jev threshold / action bounds validate',()=>{
   const config=validateSettings({reactionEnabled:true,reactionJevEnabled:true});
   const privateConfig=loadConfig(settingsToEnv(config,{type:'private',id:'1001'}));assert.equal(privateConfig.reactions.enabled,false);assert.equal(privateConfig.reactions.jevEnabled,false);
-  assert.throws(()=>validateSettings({reactionJevEnabled:true,reactionThreshold:.7}),/下限/);
+  assert.throws(()=>validateSettings({replyMode:'jev',replyJudgeApiKey:'synthetic-key',reactionEnabled:true,reactionJevEnabled:true,reactionThreshold:.7}),/下限/);
+  assert.doesNotThrow(()=>validateSettings({replyMode:'jev',replyJudgeApiKey:'synthetic-key',reactionEnabled:false,reactionJevEnabled:true,reactionThreshold:.7,replyJudgeThreshold:.6}));
+  assert.doesNotThrow(()=>validateSettings({replyMode:'random',reactionEnabled:true,reactionJevEnabled:true,reactionThreshold:.7,replyJudgeThreshold:.6}));
   assert.throws(()=>validateSettings({reactionMaxPerRun:11}),/上限/);assert.throws(()=>validateSettings({stickerMaxPerRun:6}),/上限/);
   assert.equal(defaultSettings().reactionEnabled,false);
 });
@@ -91,4 +93,59 @@ test('stop current reply waits for an in-flight reaction ACK and cancels later a
   const dir=mkdtempSync(join(tmpdir(),'nekodock-reaction-cancel-')),store=new BridgeStore(join(dir,'bridge.sqlite3'),target),controller=new AbortController();let started=false,release!:()=>void;const ack=new Promise<void>(resolve=>{release=resolve;});
   store.insert(message());const processor=new Processor({store,agent:{async run(_b,_s,_o,_signal,tools){await tools!.reactMessage!({messageId:'1',emoji:'👍'});return {messages:[]};}},sender:{async sendText(){},async sendImage(){},async sendMessage(){},async reactMessage(_id,_emoji,_set,signal){started=true;await ack;assert.equal(signal.aborted,false,'in-flight ACK uses the delivery lifetime');}},logger,batchSize:50,replyMaxChars:1000,retryMs:1,workspace:dir,imageMaxBytes:1024,imageTimeoutMs:100,reactions:{enabled:true,maxPerRun:3}});
   const running=processor.run(controller.signal);try{await until(()=>started);let done=false;const stopping=processor.cancelRun(processor.activeRun!.runId);void stopping.then(()=>{done=true;});await delay(10);assert.equal(done,false);release();assert.equal(await stopping,'cancelled');assert.equal(store.reactions.list('1')[0]!.selfReacted,true);assert.equal(store.recorder.pending(100).filter(event=>event.type==='reaction.updated'&&event.payload.status==='sent').length,1);}finally{release();controller.abort();await running;store.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('reaction notices support NapCat is_add booleans, handle clock skew, clear self state on zero count, and ignore unknown messages',()=>{
+  assert.equal(normalizeReactionEmoji('THUMBS_UP').emojiId,'128077');
+  const addByBool=parseReactionNotice({post_type:'notice',notice_type:'group_msg_emoji_like',is_add:true,group_id:'1001',self_id:'999',user_id:'2001',message_id:'1',time:100,likes:[{emoji_id:'128077',count:1}]},target);
+  const removeByBool=parseReactionNotice({post_type:'notice',notice_type:'group_msg_emoji_like',is_add:false,group_id:'1001',self_id:'999',user_id:'999',message_id:'1',time:101,likes:[{emoji_id:'128077',count:0}]},target);
+  assert.equal(addByBool?.action,'add');assert.equal(removeByBool?.action,'remove');
+  const store=new BridgeStore(':memory:',target);try{
+    store.insert(message('1',false));
+    store.reactions.self('1','128077',true);
+    // Notice timestamp from NapCat is earlier than Worker local clock, but should still apply because notice_time starts at 0.
+    store.applyReactionNotice({...addByBool!,time:1,likes:[{emojiId:'128077',count:3}]});
+    assert.deepEqual(store.reactions.list('1'),[{emojiId:'128077',emoji:'👍',count:3,selfReacted:true}]);
+    // Count reaching 0 clears selfReacted even if userId differs.
+    store.applyReactionNotice({...addByBool!,time:2,userId:'2002',action:'remove',likes:[{emojiId:'128077',count:0}]});
+    assert.deepEqual(store.reactions.list('1'),[]);
+    // Unknown message IDs do not emit orphaned message.reactions.updated timeline events.
+    const before=store.recorder.pending(100).length;
+    store.applyReactionNotice({...addByBool!,messageId:'unknown-msg',time:3});
+    assert.equal(store.recorder.pending(100).length,before);
+  }finally{store.close();}
+});
+
+test('lightweight reaction turn enforces target message, add-only constraint, itemId correlation and cross-run idempotency',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'nekodock-reaction-light-')),store=new BridgeStore(join(dir,'bridge.sqlite3'),target),controller=new AbortController();
+  let sends=0,runs=0,failure:unknown;
+  const sender:MessageSender={async sendText(){assert.fail();},async sendImage(){assert.fail();},async sendMessage(){assert.fail();},async reactMessage(){sends++;}};
+  store.insert(message('1',false));store.insert(message('2',false));
+  const processor=new Processor({store,agent:{async run(){return {messages:[]};},async runReaction(_message,_signal,replies,observer){
+    try{
+      runs++;
+      observer?.({type:'tool.started',itemId:'react-item-1',payload:{tool:'react_message',arguments:{messageId:'1',emoji:'👍'}}});
+      await assert.rejects(replies.reactMessage!({messageId:'2',emoji:'👍'}),/only react to the selected target/);
+      await assert.rejects(replies.reactMessage!({messageId:'1',emoji:'👍',action:'remove'}),/only permit action add/);
+      const first=await replies.reactMessage!({messageId:'1',emoji:'👍'});
+      assert.equal(first.status,'sent');
+      if(runs===2)assert.equal(first.idempotent,true);
+      observer?.({type:'tool.completed',itemId:'react-item-1',payload:{tool:'react_message',status:'completed',result:first}});
+    }catch(error){failure=error;}
+  }},sender,logger,batchSize:50,replyMaxChars:1000,retryMs:1,workspace:dir,imageMaxBytes:1024,imageTimeoutMs:100,reactions:{enabled:true,maxPerRun:3,cooldownMs:0}});
+  const running=processor.run(controller.signal);
+  try{
+    assert.equal(processor.queueLightReaction('1'),true);
+    await until(()=>runs===1&&store.recorder.pending(100).some(event=>event.type==='run.completed'));
+    assert.equal(failure,undefined);
+    assert.equal(sends,1);
+    const events=store.recorder.pending(100);
+    assert.ok(events.some(event=>event.type==='tool.started'&&event.itemId==='react-item-1'));
+    assert.ok(events.some(event=>event.type==='tool.completed'&&event.itemId==='react-item-1'));
+    // Second run attempting the same add on '1' hits cross-run idempotency via ReactionStore.
+    assert.equal(processor.queueLightReaction('1'),true);
+    await until(()=>runs===2&&store.recorder.pending(100).filter(event=>event.type==='run.completed').length===2);
+    assert.equal(failure,undefined);
+    assert.equal(sends,1);
+  }finally{controller.abort();await running;store.close();rmSync(dir,{recursive:true,force:true});}
 });

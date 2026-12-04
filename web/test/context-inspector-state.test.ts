@@ -11,6 +11,12 @@ test('inspector roles and searches preserve original request order and source me
   assert.deepEqual(filterInspectedMessages(messages, 'tool', 'café'), [messages[2]]);
   assert.deepEqual(filterInspectedMessages(messages, 'assistant', 'missing'), []);
   assert.equal(filterInspectedMessages(messages, 'tool', '')[0]!.originalLength, 1000);
+  const withMeta: InspectedMessage[] = [
+    { ...message(4, 'toolResult', 'ok'), toolName: 'react_message' },
+    { ...message(5, 'user', 'hi'), replyTargetMessageIds: ['qq-target-42'] },
+  ];
+  assert.deepEqual(filterInspectedMessages(withMeta, 'all', 'react_message').map(m => m.index), [4]);
+  assert.deepEqual(filterInspectedMessages(withMeta, 'all', 'qq-target-42').map(m => m.index), [5]);
 });
 
 test('request comparison recognizes added duplicate messages without relying on shifted indexes', () => {
@@ -61,6 +67,7 @@ test('Jev badges distinguish trigger, skip, timeout and queue saturation and sel
   assert.equal(decisionLabel(decision, 'two'), 'Jev 0.28');
   assert.equal(decisionLabel({ ...decision, status: 'timeout' }, 'one'), 'Jev 超时');
   assert.equal(decisionLabel({ ...decision, status: 'queue_full' }, 'one'), 'Jev 队列已满');
+  assert.equal(decisionLabel({ ...decision, lightReactionThreshold: .5, lightReactionMessageId: 'two', candidates: [{ messageId: 'two', text: 'example note', score: .62, triggered: false }] }, 'two'), 'Jev 0.62 · 轻互动');
   const newer = { ...decision, decisionId: 'newer', startedAt: 20 };
   assert.equal(decisionsByMessage([newer, decision]).get('one')!.decisionId, 'newer');
   assert.deepEqual(mergeDecisionRecords([decision], [newer, { ...decision, status: 'timeout' }], 100).map(value => [value.decisionId, value.status]), [['newer', 'completed'], ['example-decision', 'timeout']]);

@@ -43,7 +43,7 @@ export function memoryControlPayload(operation: MemoryControl['operation'], item
 export function memoryDetailEvents(view: MemoryView | null | undefined, jobId: string | null) {
   const result: MemoryView['events'] = []; const positions = new Map<string,number>();
   for (const event of view?.events ?? []) {
-    if (event.jobId !== jobId) continue;
+    if (event.jobId !== jobId || event.type === 'context.snapshot') continue;
     const item = typeof event.payload.itemId === 'string' ? event.payload.itemId : undefined;
     const key = item && (event.type === 'thinking.updated' || event.type.startsWith('tool.')) ? `${event.type === 'thinking.updated' ? 'thinking' : 'tool'}:${item}` : undefined;
     const position = key ? positions.get(key) : undefined;

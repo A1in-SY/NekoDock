@@ -8,10 +8,11 @@ export const MODEL_IMAGE_OPTIONS = { maxWidth: 1600, maxHeight: 1600, maxBytes: 
 
 export async function prepareModelImage(bytes: Buffer, mimeType: string): Promise<ContextImage> {
   if (mimeType === 'image/gif' || mimeType === 'image/webp') {
-    // Vision providers consume a still frame; keep the original animation in the media cache.
+    // Vision providers consume a static frame; convert all GIFs and animated WebP to PNG.
     const image = sharp(bytes, { animated: false, pages: 1, limitInputPixels: 50_000_000 });
-    if (((await image.metadata()).pages ?? 1) > 1) {
-      bytes = await image.png().toBuffer();
+    const meta = await image.metadata();
+    if (mimeType === 'image/gif' || (meta.pages ?? 1) > 1) {
+      bytes = await image.rotate().png().toBuffer();
       mimeType = 'image/png';
     }
   }

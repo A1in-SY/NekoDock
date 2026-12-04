@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isMp3Snapshot } from './audio.js';
 import { isSegmentMessage } from './messages.js';
-import { isSticker, parseSegments } from './napcat.js';
+import { isSticker, parseSegments, portableImageSource } from './napcat.js';
 import type { BridgeCommand, CommandResult, IncomingMessage, OutputMessage, PendingBatch, PendingCommand, RecallToolReceipt, ReplyMessageReceipt, ReplyPart, ReplyRequestRecord, ReplyToolReceipt, StoredMessage, Target } from './types.js';
 import type { TaskChatMessage } from './scheduled-contract.js';
 import type { CachedIncomingImage } from './incoming-image-contract.js';
@@ -355,7 +355,15 @@ export class BridgeStore {
     if(source&&this.db.prepare("SELECT 1 FROM control_commands WHERE kind='new' AND done=0 AND through_seq<? LIMIT 1").get(Number(source.seq)))return null;
     return this.chats.forQQ(messageId)?.conversationId ?? null;
   }
-  applyReactionNotice(event:import('./reaction-contract.js').ReactionNotice):void{this.transaction(()=>{this.reactions.notice(event);const message=this.chats.forQQ(event.messageId);this.recorder.append('message.reactions.updated',{messageId:event.messageId,reactions:this.reactions.list(event.messageId)},undefined,{...(message?{conversationId:message.conversationId}:{})});});}
+  applyReactionNotice(event: import('./reaction-contract.js').ReactionNotice): void {
+    this.transaction(() => {
+      this.reactions.notice(event);
+      const message = this.chats.forQQ(event.messageId);
+      if (message) {
+        this.recorder.append('message.reactions.updated', { messageId: event.messageId, reactions: this.reactions.list(event.messageId) }, undefined, { conversationId: message.conversationId });
+      }
+    });
+  }
   chatMessageForQQ(messageId: string): ChatContextMessage | null { return this.chats.forQQ(messageId); }
   getChatMessage(chatMessageId: string): ChatContextMessage | null { return this.chats.get(chatMessageId); }
   applyRecall(event: ChatRecallEvent): boolean {
@@ -984,8 +992,10 @@ function isOutputMessage(message: unknown): message is OutputMessage {
 }
 
 function hasIncomingSticker(rawJson: string): boolean {
-  try { return (parseSegments((JSON.parse(rawJson) as {message?:unknown}).message) ?? []).some(segment => ['image','mface'].includes(segment.type) && isSticker(segment)); }
-  catch { return false; }
+  try {
+    return (parseSegments((JSON.parse(rawJson) as { message?: unknown }).message) ?? [])
+      .some(segment => ['image', 'mface'].includes(segment.type) && isSticker(segment) && !!portableImageSource(segment));
+  } catch { return false; }
 }
 
 function isInitialReplyPart(part: unknown): part is ReplyPart {

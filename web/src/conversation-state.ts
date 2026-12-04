@@ -81,8 +81,31 @@ export function conversationDisplay(view: ConversationView | null): ConsoleEvent
       const key = typeof item.payload.inspectionRunId === 'string' ? item.payload.inspectionRunId : item.runId;
       if (!key) continue;
       const index = contextSnapshots.get(key);
-      if (index === undefined) { contextSnapshots.set(key, result.length); result.push(item); }
-      else result[index] = item;
+      if (index === undefined) {
+        contextSnapshots.set(key, result.length);
+        result.push(item);
+      } else {
+        const previous = result[index]!;
+        const prevSkills = Array.isArray(previous.payload.loadedSkills) ? previous.payload.loadedSkills.filter((value): value is string => typeof value === 'string') : [];
+        const nextSkills = Array.isArray(item.payload.loadedSkills) ? item.payload.loadedSkills.filter((value): value is string => typeof value === 'string') : [];
+        const prevCount = typeof previous.payload.requestCount === 'number' ? previous.payload.requestCount : 0;
+        const nextCount = typeof item.payload.requestCount === 'number' ? item.payload.requestCount : 0;
+        const prevMem = typeof previous.payload.recalledMemoryCount === 'number' ? previous.payload.recalledMemoryCount : 0;
+        const nextMem = typeof item.payload.recalledMemoryCount === 'number' ? item.payload.recalledMemoryCount : 0;
+        result[index] = {
+          ...item,
+          payload: {
+            ...previous.payload,
+            ...item.payload,
+            operation: previous.payload.operation === 'run' && item.payload.operation === 'compact'
+              ? 'run'
+              : item.payload.operation ?? previous.payload.operation,
+            requestCount: Math.max(prevCount, nextCount),
+            recalledMemoryCount: Math.max(prevMem, nextMem),
+            loadedSkills: [...new Set([...prevSkills, ...nextSkills])],
+          },
+        };
+      }
       continue;
     }
     if (item.type === 'message.reactions.updated') {

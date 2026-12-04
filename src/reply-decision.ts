@@ -60,13 +60,15 @@ function requestInput(store:BridgeStore,candidates:ReplyDecisionCandidate[],conf
   return {
     model:config.model,
     state:{now:new Date(now).toISOString(),recent_messages:recent.reverse(),
-      candidates:candidates.map(candidate=>{
-        const message=byId.get(candidate.messageId)!,input=chatInput(message);
-        if(!message.replyTo)return input;
+      candidates:candidates.flatMap(candidate=>{
+        const message=byId.get(candidate.messageId);
+        if(!message)return [];
+        const input=chatInput(message);
+        if(!message.replyTo)return [input];
         const reference=store.chatMessageForQQ(message.replyTo);
-        return {...input,replyToMessage:reference?{messageId:reference.messageId,role:reference.role,
+        return [{...input,replyToMessage:reference?{messageId:reference.messageId,role:reference.role,
           senderId:reference.senderId,senderName:safeText(reference.senderName,160),time:new Date(reference.time*1000).toISOString(),text:safeText(reference.text,500)}
-          :{messageId:message.replyTo,role:'unknown'}};
+          :{messageId:message.replyTo,role:'unknown'}}];
       }),
       ...(config.instructions.trim()?{assistant_preferences:safeText(config.instructions,16_000)}:{})},
     questions:Object.fromEntries(candidates.map((_,index)=>[`reply_${index}`,{
@@ -108,7 +110,7 @@ export class ReplyDecisionCoordinator {
   private readonly unsubscribe:()=>void;
   private readonly abort:()=>void;
 
-  constructor(private readonly options:{store:BridgeStore;config:ReplyDecisionConfig;configRevision:string;logger:Logger;signal:AbortSignal;
+  constructor(private readonly options:{store:BridgeStore;config:ReplyDecisionConfig;configRevision:string;inspectionConfigRevision?:number;logger:Logger;signal:AbortSignal;
     fetch:typeof globalThis.fetch;notify:()=>void;now?:()=>number;mergeMs?:number;
     lightReaction?:{threshold:number;enqueue:(messageId:string)=>boolean};
     onInspection?:(snapshot:ReplyDecisionSnapshot)=>void;inspectionSecrets?:readonly string[]}) {
@@ -135,13 +137,16 @@ export class ReplyDecisionCoordinator {
 
   private now():number{return this.options.now?.()??Date.now();}
   private inspect(candidates:ReplyDecisionCandidate[],startedAt:number,status:ReplyDecisionSnapshot['status'],
-    input?:unknown,outcomes?:ReplyDecisionOutcome[],accepted:ReadonlySet<string>=new Set(),errorCode?:string):void {
+    input?:unknown,outcomes?:ReplyDecisionOutcome[],accepted:ReadonlySet<string>=new Set(),errorCode?:string,
+    lightReaction?:{threshold:number;messageId?:string}):void {
     if(!this.options.onInspection)return;
     try {
       const durationMs=Math.max(0,this.now()-startedAt);
-      const snapshot:ReplyDecisionSnapshot={schemaVersion:1,decisionId:randomUUID(),configRevision:this.options.configRevision,
+      const snapshot:ReplyDecisionSnapshot={schemaVersion:1,decisionId:randomUUID(),
+        configRevision:this.options.inspectionConfigRevision??this.options.configRevision,
         startedAt,durationMs,model:this.options.config.model,threshold:this.options.config.threshold,status,
-        ...(errorCode?{errorCode}:{}),input:input??requestInput(this.options.store,candidates,this.options.config,startedAt),
+        ...(lightReaction?{lightReactionThreshold:lightReaction.threshold,...(lightReaction.messageId?{lightReactionMessageId:lightReaction.messageId}:{})}:{}),
+        ...(errorCode?{errorCode}:{}),...(input===undefined?{}:{input}),
         candidates:candidates.map((candidate,index)=>({messageId:candidate.messageId,
           text:safeText(this.options.store.getMessage(candidate.messageId)?.text??'',1500),
           ...(outcomes?.[index]?{score:outcomes[index]!.score}:{}),triggered:accepted.has(candidate.messageId)}))};
@@ -208,13 +213,15 @@ export class ReplyDecisionCoordinator {
       logEvent(logger,'info','reply.decision.completed',{candidate_count:candidates.length,model:config.model,
         actual_model:typeof response?.model==='string'?response.model.slice(0,200):undefined,duration_ms:this.now()-started,
         input_tokens:typeof usage?.input_tokens==='number'?usage.input_tokens:undefined,output_tokens:typeof usage?.output_tokens==='number'?usage.output_tokens:undefined});
+      let lightTriggeredId:string|undefined;
       if(allowed.length)this.options.notify();
       else if(this.options.lightReaction&&!store.isBusy()){
         const light=this.options.lightReaction;
         const chosen=candidates.map((candidate,index)=>({candidate,score:outcomes[index]!.score})).filter(item=>item.score>=light.threshold&&item.score<config.threshold&&store.isCurrentReactionDecision(item.candidate,this.now())).sort((a,b)=>b.score-a.score)[0];
-        if(chosen)light.enqueue(chosen.candidate.messageId);
+        if(chosen&&light.enqueue(chosen.candidate.messageId))lightTriggeredId=chosen.candidate.messageId;
       }
-      this.inspect(candidates,started,'completed',input,outcomes,accepted);
+      this.inspect(candidates,started,'completed',input,outcomes,accepted,undefined,
+        this.options.lightReaction?{threshold:this.options.lightReaction.threshold,messageId:lightTriggeredId}:undefined);
     } catch(error) {
       const reason=signal.aborted?(this.closed||request.signal.aborted?'cancelled':'timeout'):error instanceof DecisionError?error.code:'network_error';
       for(const candidate of candidates)store.finishReplyDecision(candidate,reason);

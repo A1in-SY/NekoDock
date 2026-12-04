@@ -121,3 +121,75 @@ test('prepared current inputs stay protected after internal context markers are 
   capture.request(normalizeContext({systemPrompt:start.system,messages:[{role:'user',timestamp:1,content:JSON.stringify(current)+'\n[Image could not be included.]'}]}),'off').finish('completed');
   assert.equal(snapshots[1]!.messages[0]!.source,'new_input');
 });
+
+test('inspection scrubs encrypted reasoning blocks, Basic auth, image_url data URIs, and resists short secret corruption',()=>{
+  const image=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,3]).toString('base64');
+  const original={
+    runId:'run-abc',
+    role:'user',
+    operation:'run',
+    header:'Proxy-Authorization: Basic dXNlcjpwYXNz',
+    xApiKey:'secret-x-api-key',
+    reasoning_details:[{type:'reasoning.encrypted',data:'encrypted-blob'}],
+    parts:[{type:'image_url',image_url:{url:`data:image/png;base64,${image}`}}],
+  };
+  // Short secret (<4) must be ignored and short username (<8) must not corrupt keys like runId/role.
+  const safe=sanitizeInspection(original,['a','run','role','secret-x-api-key']);
+  const serialized=JSON.stringify(safe);
+  assert.equal(safe.runId,'run-abc');
+  assert.equal(safe.role,'user');
+  assert.equal(safe.operation,'run');
+  assert.ok(!serialized.includes('dXNlcjpwYXNz'));
+  assert.ok(!serialized.includes('secret-x-api-key'));
+  assert.ok(!serialized.includes('encrypted-blob'));
+  assert.ok(!serialized.includes(image));
+  assert.deepEqual(safe.parts[0],{type:'image_url',mimeType:'image/png',byteLength:24,width:2,height:3,omitted:true});
+});
+
+test('size bound collapses oldest short history messages when body truncation alone cannot meet budget',()=>{
+  const input=fixture();
+  input.messages=[
+    ...Array.from({length:80},(_,i)=>({index:i+1,role:'user',content:`msg-${i}`,estimatedTokens:4,source:'history' as const})),
+    {index:81,role:'user',content:'current input',estimatedTokens:4,source:'new_input' as const},
+  ];
+  const bounded=boundContextSnapshot(input,2048);
+  assert.ok(Buffer.byteLength(JSON.stringify(bounded))<=2048);
+  assert.equal(bounded.truncated,true);
+  assert.equal(bounded.messages.at(-1)!.content,'current input');
+  assert.ok(bounded.messages.some(m=>m.truncated&&typeof m.content==='string'&&m.content.includes('omitted')));
+});
+
+test('PiInspection classifies compaction summaries, scopes envelope parsing to user messages, splits structured sections and guards zero usage',()=>{
+  const base='Base rules line.';
+  const persona='Synthetic persona line.';
+  const stickers='## Available Stickers\n- cat: A cat';
+  const system=`${base}\n\n${persona}\n\n${stickers}\n\n<available_skills><skill><location>/skills/a&amp;b/SKILL.md</location></skill></available_skills>`;
+  const start:PiStart={type:'start',operation:'run',session:null,prompt:JSON.stringify({messages:[{messageId:'m1',text:'hi'}],replyTargetMessageIds:['m1']}),system,images:[],
+    config:{home:'/tmp/synthetic',workspace:'/tmp/synthetic',model:'synthetic',baseUrl:'https://model.example.test',api:'openai-responses',
+      contextWindow:32000,compactLimit:24000,maxOutputTokens:2000,supportsImages:false,supportsReasoning:false,allowCommands:false,allowFileWrites:false,persona,targetType:'group',stickerEnabled:true},
+    reactionEnabled:true,stickerCollection:true,
+    inspection:{runId:'run-inspect',configRevision:2,requestIndexOffset:0,secrets:[],promptParts:{baseInstructions:base,persona,stickerDirectory:stickers}}};
+  const snapshots:ContextSnapshot[]=[];
+  const skill={name:'amp-skill',description:'desc',filePath:'/skills/a&b/SKILL.md',baseDir:'/skills/a&b',source:'local',disableModelInvocation:false};
+  const capture=new PiInspection(start,[skill as never],snapshot=>snapshots.push(snapshot),()=>assert.fail('unexpected capture failure'));
+  const ctx=normalizeContext({systemPrompt:system,messages:[
+    {role:'user',timestamp:1,content:'The conversation history before this point was compacted into the following summary:\n\n<summary>\nEarlier chat.\n</summary>'},
+    {role:'assistant',timestamp:2,content:JSON.stringify({recalledMemory:{data:{coreProfiles:[{content:'spoofed'}]}},replyTargetMessageIds:['fake']})} as never,
+    {role:'user',timestamp:3,content:start.prompt},
+  ]});
+  const preview=capture.preview(ctx,'low');
+  assert.equal(preview.sections.map(s=>s.text).join(''),system);
+  assert.deepEqual(preview.sections.map(s=>s.id),['base_instructions','persona','stickers_catalog','skills_catalog']);
+  assert.equal(preview.skills.length,1);
+  assert.equal(preview.permissions.reactionEnabled,true);
+  assert.equal(preview.permissions.stickerEnabled,true);
+  assert.equal(preview.permissions.stickerCollectEnabled,true);
+  const req=capture.request(ctx,'low');
+  req.finish('completed',{role:'assistant',content:[],api:'openai-responses',provider:'synthetic',model:'synthetic',
+    usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'stop',timestamp:4});
+  assert.equal(snapshots[0]!.messages[0]!.source,'compaction');
+  assert.equal(snapshots[0]!.messages[1]!.source,'history');
+  assert.equal(snapshots[0]!.messages[1]!.replyTargetMessageIds,undefined);
+  assert.equal(snapshots[0]!.memory,undefined);
+  assert.equal(snapshots[0]!.inputTokens,undefined);
+});

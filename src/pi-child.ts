@@ -129,7 +129,7 @@ async function executeObserved(start: PiStart): Promise<void> {
   if (cancelled) throw new Error('Agent cancelled.');
   const config = start.config;
   const sessions = resolve(config.home, 'sessions'); await mkdir(sessions, { recursive: true, mode: 0o700 });
-  const manager = start.operation === 'memory' || start.operation === 'preview' ? SessionManager.inMemory(config.workspace)
+  const manager = start.operation === 'memory' || start.operation === 'preview' || start.reactionOnly ? SessionManager.inMemory(config.workspace)
     : start.session ? SessionManager.open(start.session, sessions, config.workspace) : SessionManager.create(config.workspace, sessions);
   terminateUnfinishedTools(manager);
   for(const event of start.context?.submission.recalls??[])pendingRecalls.set(event.eventId,event);
@@ -180,14 +180,16 @@ async function executeObserved(start: PiStart): Promise<void> {
   await credentials.modify('bridge', async () => ({ type: 'api_key', key: config.apiKey || 'not-required' }));
   const runtime = await ModelRuntime.create({ credentials, modelsPath: null, modelsStore: new InMemoryModelsStore(),
     allowModelNetwork: false, refreshOnCreate: false });
-  runtime.registerProvider('bridge', { name: 'Configured model provider', api: config.api, baseUrl: config.baseUrl,
-    models: [{ id: config.model, name: config.model, api: config.api, baseUrl: config.baseUrl,
+  const effectiveBaseUrl = start.operation === 'preview' ? (config.baseUrl.trim() || 'http://preview.invalid') : config.baseUrl;
+  const effectiveModelId = start.operation === 'preview' ? (config.model.trim() || 'unconfigured') : config.model;
+  runtime.registerProvider('bridge', { name: 'Configured model provider', api: config.api, baseUrl: effectiveBaseUrl,
+    models: [{ id: effectiveModelId, name: effectiveModelId, api: config.api, baseUrl: effectiveBaseUrl,
       reasoning: config.supportsReasoning, input: config.supportsImages ? ['text', 'image'] : ['text'],
       inputLimits: { images: { resize: MODEL_IMAGE_OPTIONS } },
       thinkingLevelMap: { off: 'none', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
       contextWindow: config.contextWindow, maxTokens: config.maxOutputTokens,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
-  const model = runtime.getModel('bridge', config.model);
+  const model = runtime.getModel('bridge', effectiveModelId);
   if (!model) throw new Error('Configured model is unavailable.');
   const taskRpc=(message:{type:'task-manage';request:import('./scheduled-contract.js').TaskToolRequest;operationId:string}|{type:'task-state';data:Record<string,unknown>;expectedVersion:number}|{type:'skill-manage';request:SkillToolRequest;operationId:string})=>{
     if(cancelled)throw new Error('Task operation cancelled.');
@@ -329,6 +331,7 @@ async function executeObserved(start: PiStart): Promise<void> {
           request.end(options?.signal?.aborted?'cancelled':'completed');
         }
         catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); observation.finish(options?.signal?.aborted?'cancelled':'failed'); throw error; }
+        finally { observation.finish(options?.signal?.aborted?'cancelled':'failed'); }
       };
       return stream;
     } catch (error) { markFailure(); request.end(options?.signal?.aborted?'cancelled':'failed',error); observation.finish(options?.signal?.aborted?'cancelled':'failed'); throw error; }

@@ -135,7 +135,14 @@ export class Processor {
             this.active=true;store.setScheduledBusy(true);this.lastLightReaction=Date.now();let finish!:(result:RunCancelResult)=>void;
             this.currentRun={view:{runId,conversationId:store.recorder.conversationId,throughSeq:message.seq,startedAt:Date.now(),phase:'generating'},controller:runController,done:new Promise(resolve=>{finish=resolve;}),finish:result=>finish(result)};
             store.recorder.append('run.started',{throughSeq:message.seq,messageIds:[messageId],replyAllowed:false,kind:'reaction'},undefined,{runId});
-            try{const deliveries=this.replyTools(message.seq,runSignal,runId,signal,1);await agent.runReaction(message,runSignal,{send:async()=>{throw new ReplyToolError('REACTION_ONLY','This turn only permits one reaction.');},reactMessage:deliveries.tools.reactMessage},event=>store.recorder.append(event.type,event.payload,undefined,{runId}),runId);store.recorder.append('run.completed',{kind:'reaction'},undefined,{runId});}
+            try{
+              const deliveries=this.replyTools(message.seq,runSignal,runId,signal,1,{messageId,addOnly:true});
+              await agent.runReaction(message,runSignal,{
+                send:async()=>{throw new ReplyToolError('REACTION_ONLY','This turn only permits one reaction.');},
+                reactMessage:deliveries.tools.reactMessage,
+              },event=>store.recorder.append(event.type,event.payload,undefined,{runId,...(event.itemId?{itemId:event.itemId}:{})}),runId);
+              store.recorder.append('run.completed',{kind:'reaction'},undefined,{runId});
+            }
             catch{store.recorder.append(runController.signal.aborted?'run.cancelled':'run.failed',{kind:'reaction'},undefined,{runId});}
             finally{this.currentRun.finish(runController.signal.aborted?'cancelled':'already_finished');this.currentRun=undefined;store.setScheduledBusy(false);this.active=false;}
             continue;
@@ -273,7 +280,7 @@ export class Processor {
     } finally { signal.removeEventListener('abort', abort); this.wake = undefined; }
   }
 
-  private replyTools(throughSeq: number, signal: AbortSignal, runId: string, deliverySignal:AbortSignal=signal,reactionLimit=this.options.reactions?.maxPerRun??3): { tools: ReplyTools; flush(): Promise<void> } {
+  private replyTools(throughSeq: number, signal: AbortSignal, runId: string, deliverySignal:AbortSignal=signal,reactionLimit=this.options.reactions?.maxPerRun??3,reactionConstraint?:{messageId:string;addOnly?:boolean}): { tools: ReplyTools; flush(): Promise<void> } {
     const { store, logger } = this.options;
     let tail = Promise.resolve();
     let failed = false;
@@ -284,11 +291,15 @@ export class Processor {
     const tools: ReplyTools = {
       ...(this.options.reactions?.enabled&&this.options.sender.reactMessage?{reactMessage:async(input:import('./reaction-contract.js').ReactionRequest,metadata?:{toolCallId?:string}):Promise<ReactionResult>=>{
         let request:Required<import('./reaction-contract.js').ReactionRequest>;try{request=validateReactionRequest(input);}catch(error){throw new ReplyToolError('REACTION_INVALID_EMOJI',(error as Error).message);}
+        if(reactionConstraint){
+          if(request.messageId!==reactionConstraint.messageId)throw new ReplyToolError('REACTION_TARGET_RESTRICTED','Light reaction turns may only react to the selected target message.');
+          if(reactionConstraint.addOnly&&request.action!=='add')throw new ReplyToolError('REACTION_ACTION_RESTRICTED','Light reaction turns only permit action add.');
+        }
         const {emojiId,emoji}=normalizeReactionEmoji(request.emoji),key=`${request.messageId}:${emojiId}`;
         const base={messageId:request.messageId,emojiId,emoji,action:request.action};
         if(signal.aborted)return {...base,status:'cancelled',code:'RUN_CANCELLED'};
         const source=store.chatMessageForQQ(request.messageId);if(!source||source.conversationId!==store.recorder.conversationId||source.recalled)throw new ReplyToolError(source?.recalled?'REACTION_TARGET_RECALLED':'REACTION_TARGET_UNKNOWN','Reaction requires an existing, unrecalled message from this conversation.');
-        if(request.action==='add'&&reactionAdds.has(key))return {...reactionAdds.get(key)!,idempotent:true};
+        if(request.action==='add'&&(reactionAdds.has(key)||store.reactions.list(request.messageId).some(item=>item.emojiId===emojiId&&item.selfReacted)))return {...(reactionAdds.get(key)??{...base,status:'sent'}),idempotent:true};
         if(reactionSuccesses>=reactionLimit)throw new ReplyToolError('REACTION_LIMIT_REACHED','The per-run reaction limit has been reached.');
         const operationId=`${runId}:${metadata?.toolCallId??randomUUID()}`;
         const existing=store.reactions.begin(operationId,runId,request.messageId,emojiId,request.action);if(existing!==undefined)return existing??{...base,status:'unconfirmed',code:'REACTION_INTERRUPTED'};

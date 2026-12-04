@@ -743,3 +743,12 @@ test('connection errors never log URL credentials or the configured token', asyn
   await waitFor(() => logs.some(line => line.startsWith('napcat.connection.error ')));
   assert.doesNotMatch(logs.join('\n'), /url-secret|header-secret|127\.0\.0\.1/);
 });
+
+test('set_msg_emoji_like treats non-zero data.result as a terminal rejection', async t => {
+  const f = await fixture(t);
+  f.client.start();
+  const pending = f.client.reactMessage('100', '128077', true, new AbortController().signal);
+  await waitFor(() => f.requests.length === 1);
+  f.sendResponse(f.requests[0]!, { status: 'ok', retcode: 0, data: { result: 120001, errMsg: 'unsupported emoji' } });
+  await assert.rejects(pending, (error: Error & { code?: string; deliveryStatus?: string }) => error.code === 'NAPCAT_REACTION_REJECTED' && error.deliveryStatus === 'failed');
+});

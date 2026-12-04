@@ -418,3 +418,17 @@ test('reaction delivery states settle one status row and outbound split messages
   assert.deepEqual(message.reactions, [{ emojiId: '76', emoji: '👍', count: 3, selfReacted: true }]);
   assert.equal((display[0]!.payload.deliveries as Record<string, unknown>[])[0]!.mediaPath, '/media/cat.gif');
 });
+
+test('multiple context.snapshot events in one run merge metadata without overwriting earlier requests', () => {
+  const current = view([]);
+  current.items = [
+    event(1, 'context.snapshot', 'run-multi', { inspectionRunId: 'run-multi', operation: 'run', requestCount: 1, recalledMemoryCount: 3, loadedSkills: ['skill-a'] }),
+    event(2, 'context.snapshot', 'run-multi', { inspectionRunId: 'run-multi', operation: 'compact', requestCount: 2, recalledMemoryCount: 0, loadedSkills: ['skill-b'] }),
+  ];
+  const shown = conversationDisplay(current);
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0]!.payload.requestCount, 2);
+  assert.equal(shown[0]!.payload.recalledMemoryCount, 3);
+  assert.equal(shown[0]!.payload.operation, 'run');
+  assert.deepEqual(shown[0]!.payload.loadedSkills, ['skill-a', 'skill-b']);
+});

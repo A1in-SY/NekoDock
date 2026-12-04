@@ -5,13 +5,13 @@ export const REPLY_MAX_MESSAGES = 10;
 export const REPLY_MAX_BODY_BYTES = 256 * 1024;
 const replyTargetSchema = { type: 'string', minLength: 1, maxLength: 200, description: 'The real QQ messageId of an existing, unrecalled message in this conversation.' };
 
-export function replyMessagesSchema(targetType?: TargetType) {
+export function replyMessagesSchema(targetType?: TargetType, stickerEnabled = true) {
   return {
     type: 'array' as const, minItems: 1, maxItems: REPLY_MAX_MESSAGES,
     items: { anyOf: [
       { type: 'object', properties: { type: { type: 'string', enum: ['text'] }, text: { type: 'string', minLength: 1, maxLength: 20000 }, replyTo: replyTargetSchema }, required: ['type', 'text'], additionalProperties: false },
       { type: 'object', properties: { type: { type: 'string', enum: ['image'] }, path: { type: 'string', minLength: 1, maxLength: 4096 } }, required: ['type', 'path'], additionalProperties: false },
-      { type: 'object', properties: { type: { type: 'string', enum: ['sticker'] }, stickerId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['type', 'stickerId'], additionalProperties: false },
+      ...(stickerEnabled ? [{ type: 'object', properties: { type: { type: 'string', enum: ['sticker'] }, stickerId: { type: 'string', minLength: 1, maxLength: 256 } }, required: ['type', 'stickerId'], additionalProperties: false }] : []),
       ...(targetType === 'group' ? [{ type: 'object', properties: {
         type: { type: 'string', enum: ['message'] }, replyTo: replyTargetSchema, segments: { type: 'array', minItems: 1, maxItems: 100, items: { anyOf: [
           { type: 'object', properties: { type: { type: 'string', enum: ['text'] }, text: { type: 'string', minLength: 1, maxLength: 20000 } }, required: ['type', 'text'], additionalProperties: false },

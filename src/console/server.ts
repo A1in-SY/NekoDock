@@ -114,7 +114,7 @@ export async function createConsole(options:ConsoleOptions){
  app.setErrorHandler((error,_req,reply)=>{
   // Validation errors are deliberately written by our validators; never serialize request bodies or credentials.
   const message=error instanceof Error?error.message:'';
-  const safe=/^(?:表情包|标签|描述|摘要|PNG|JPEG|GIF|WebP|此消息|只支持通过文件头校验|每个实例|每次导出|只有当前|聊天收藏|收藏|停止|该轮|更新实例|插件|内置插件|记忆|技能|SKILL\.md|包含脚本|单个实例|全局技能库|当前实例|不能删除|配置|实例|群聊|私聊|相同|同一|数据卷|管理员|密码|请求|会话|任务|时间|分页|模型|自定义|人格|未知配置|运行|Worker|生效|控制台|NapCat|连接|[a-zA-Z]+(?:[A-Z][a-z]+)* (?:必须|类型|内容|无效))/u.test(message)&&message.length<300;
+  const safe=/^(?:表情包|标签|描述|摘要|分组|导出|单轮|轻互动|仅群主|目标消息|PNG|JPEG|GIF|WebP|此消息|只支持通过文件头校验|每个实例|每次导出|只有当前|当前图库|聊天收藏|收藏|停止|该轮|更新实例|插件|内置插件|记忆|技能|SKILL\.md|包含脚本|单个实例|全局技能库|当前实例|不能删除|配置|实例|群聊|私聊|相同|同一|数据卷|管理员|密码|请求|会话|任务|时间|分页|模型|自定义|人格|未知配置|运行|Worker|生效|控制台|NapCat|连接|[a-zA-Z]+(?:[A-Z][a-z]+)* (?:必须|类型|内容|无效))/u.test(message)&&message.length<300;
   const status=message.includes('版本冲突')?409:(error as {statusCode?:number}).statusCode??400;
   reply.code(status>=400&&status<500?status:500).send({error:safe?message:'请求未完成，请检查配置或服务日志'});
  });
@@ -247,13 +247,17 @@ export async function createConsole(options:ConsoleOptions){
  app.get<{Params:{id:string}}>('/api/bots/:id/prompt-preview',async(req,reply)=>{
   const bot=db.getBot(req.params.id);if(!bot)return reply.code(404).send({error:'实例不存在'});
   const runtime=db.getRuntime(bot.id),cached=db.contextInspector.preview(bot.id),skills=db.skills.botView(bot.id).sync;
+  const appliedConfig=db.getBotConfigRevision(bot.id,bot.appliedRevision)??bot.config;
+  const stickersEnabled=appliedConfig.stickerEnabled;
+  const stickers=stickersEnabled?db.stickers.botSync(bot.id):null;
   const stopped=bot.desiredState!=='running'||runtime.state!=='running';
   const alive=!!runtime.lastHeartbeat&&Date.now()-runtime.lastHeartbeat<20_000;
+  const stickerMatched=!stickersEnabled||cached.preview?.stickerSnapshotHash===stickers?.appliedHash;
   const matching=!!cached.preview&&cached.preview.configRevision===bot.appliedRevision
-   &&cached.preview.currentSnapshotHash===skills.appliedHash;
+   &&cached.preview.currentSnapshotHash===skills.appliedHash&&stickerMatched;
   const fresh=!!cached.updatedAt&&Date.now()-cached.updatedAt<120_000;
   const status:PromptPreviewResponse['status']=stopped?'stopped':!alive||!matching||!fresh?'unavailable'
-   :bot.desiredRevision!==bot.appliedRevision||!skills.synced?'pending':'current';
+   :bot.desiredRevision!==bot.appliedRevision||!skills.synced||(stickersEnabled&&!stickers?.synced)?'pending':'current';
   const result:PromptPreviewResponse={preview:!stopped&&alive&&matching&&fresh?cached.preview:null,source:'worker',status,desiredRevision:bot.desiredRevision,appliedRevision:bot.appliedRevision};
   return result;
  });
@@ -354,7 +358,7 @@ export async function createConsole(options:ConsoleOptions){
  async function worker(req:FastifyRequest<{Params:{id:string}}>){
   const value=req.headers.authorization;if(!value?.startsWith('Bearer ')||!db.verifyWorkerToken(req.params.id,value.slice(7)))throw Object.assign(new Error('Worker 身份验证失败'),{statusCode:401});
  }
- registerStickerRoutes(app,{db,changes,worker,fetch:options.incomingImageFetch});
+ registerStickerRoutes(app,{db,changes,worker,fetch:options.incomingImageFetch,incomingImages,readWorkerMedia:(botId,path)=>options.docker.media(botId,path)});
  app.post<{Params:{id:string}}>('/internal/workers/:id/context-snapshots',{bodyLimit:5*1024*1024},async(req)=>{
   await worker(req);return db.contextInspector.ingestContexts(req.params.id,object(req.body).snapshots);
  });

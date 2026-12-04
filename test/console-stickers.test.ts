@@ -123,21 +123,27 @@ test('new instances reject an oversized default global library without partial r
   }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test('sticker collection validates real quote, actor, target, recall, account and operation idempotency',async t=>{
+test('sticker collection validates real quote, actor, role permission, target, recall, account and operation idempotency',async t=>{
   const {db,bot}=fixture(t);db.bindNapcatAccount(bot.connectionId,'90001');
-  const register=(messageId:string,userId:string,segments:unknown[])=>{const event={post_type:'message',message_type:'group',group_id:'10001',self_id:'90001',user_id:userId,message_id:messageId,message:segments};db.messageState.register(bot.id,messageId,userId,'human');db.stickers.registerIncoming(bot.id,event);};
+  const register=(messageId:string,userId:string,segments:unknown[],role?:string)=>{const event={post_type:'message',message_type:'group',group_id:'10001',self_id:'90001',user_id:userId,message_id:messageId,message:segments,...(role?{sender:{role}}:{})};db.messageState.register(bot.id,messageId,userId,'human');db.stickers.registerIncoming(bot.id,event);};
   register('sticker-source','20001',[{type:'image',data:{sub_type:1,file:`base64://${png.toString('base64')}`}}]);
-  register('request-source','20002',[{type:'reply',data:{id:'sticker-source'}},{type:'text',data:{text:'收藏这个表情包'}}]);
-  register('wrong-quote','20002',[{type:'reply',data:{id:'another-sticker'}}]);
+  register('member-request','20004',[{type:'reply',data:{id:'sticker-source'}},{type:'text',data:{text:'普通成员请求收藏'}}],'member');
+  register('request-source','20002',[{type:'reply',data:{id:'sticker-source'}},{type:'text',data:{text:'收藏这个表情包'}}],'admin');
+  register('wrong-quote','20002',[{type:'reply',data:{id:'another-sticker'}}],'admin');
   register('market-sticker','20001',[{type:'image',data:{sub_type:0,emoji_id:'synthetic-emoji',url:'https://gxh.vip.qq.com/club/item/synthetic.gif'}}]);assert.equal(db.stickers.incomingSource(bot.id,'market-sticker'),'https://gxh.vip.qq.com/club/item/synthetic.gif');
   const request={sourceMessageId:'request-source',targetMessageId:'sticker-source',name:'collected-cat',description:'合成收藏',tags:['猫']};let downloads=0;const download=async()=>{downloads++;return png;};
+  await assert.rejects(()=>db.stickers.collect(bot.id,{...request,sourceMessageId:'member-request',name:'member-cat'},download,'20004','op-member'),/群主或管理员/);
   await assert.rejects(()=>db.stickers.collect(bot.id,request,download,'20003','op-other'),/不属于当前用户/);
   await assert.rejects(()=>db.stickers.collect(bot.id,{...request,sourceMessageId:'wrong-quote'},download,'20002','op-quote'),/真实引用/);
   const [a,b]=await Promise.all([db.stickers.collect(bot.id,request,download,'20002','op-one'),db.stickers.collect(bot.id,request,download,'20002','op-one')]);assert.equal(a.stickerId,b.stickerId);assert.equal(a.createdBy,'20002');assert.equal(a.scope,'instance');assert.equal(db.stickers.botView(bot.id).instance.length,1);
   const repeat=await db.stickers.collect(bot.id,request,download,'20002','op-one');assert.equal(repeat.stickerId,a.stickerId);assert.equal(downloads,2);
   await assert.rejects(()=>db.stickers.collect(bot.id,{...request,name:'different'},download,'20002','op-one'),/其他请求/);
-  register('race-sticker','20001',[{type:'image',data:{sub_type:1,file:`base64://${png.toString('base64')}`}}]);register('race-request','20002',[{type:'reply',data:{id:'race-sticker'}}]);
+  register('race-sticker','20001',[{type:'image',data:{sub_type:1,file:`base64://${png.toString('base64')}`}}]);register('race-request','20002',[{type:'reply',data:{id:'race-sticker'}}],'owner');
   await assert.rejects(()=>db.stickers.collect(bot.id,{...request,name:'race-cat',sourceMessageId:'race-request',targetMessageId:'race-sticker'},async()=>{db.messageState.recalled(bot.id,'race-sticker',Date.now()/1000);return png;},'20002','op-race'),/RECALLED/);assert.equal(db.stickers.botView(bot.id).instance.length,1);
+  // Disabling stickerCreatorOnly allows regular group members to collect.
+  db.updateBot(bot.id,{expectedRevision:1,config:{stickerCreatorOnly:false}});
+  const byMember=await db.stickers.collect(bot.id,{...request,sourceMessageId:'member-request',name:'member-cat'},download,'20004','op-member-allowed');
+  assert.equal(byMember.createdBy,'20004');
   db.messageState.recalled(bot.id,'sticker-source',Date.now()/1000);await assert.rejects(()=>db.stickers.collect(bot.id,{...request,name:'recalled'},download,'20002','op-recall'),/RECALLED/);
   assert.throws(()=>db.bindNapcatAccount(bot.connectionId,'90002'),/登录账号已改变/);
   db.messageState.register(bot.id,'foreign-sticker','20001','human');db.stickers.registerIncoming(bot.id,{post_type:'message',message_type:'group',group_id:'99999',self_id:'90001',user_id:'20001',message_id:'foreign-sticker',message:[{type:'image',data:{sub_type:1,file:`base64://${png.toString('base64')}`}}]});assert.throws(()=>db.stickers.incomingSource(bot.id,'foreign-sticker'),/没有可下载/);
@@ -149,7 +155,8 @@ test('sticker HTTP endpoints enforce auth, CSRF, worker scope, ZIP and media con
   try{const setup=await app.inject({method:'POST',url:'/api/setup',headers:{'x-console-request':'1'},payload:{password:'long-synthetic-password'}}),cookie=String(setup.headers['set-cookie']).split(';')[0]!,headers={cookie,'x-console-request':'1'};const bot=db.createBot({name:'Synthetic Bot',targetType:'private',targetId:'10001',config:{}}),other=db.createBot({name:'Other Bot',targetType:'private',targetId:'10002',config:{}});
     assert.equal((await app.inject('/api/stickers')).statusCode,401);assert.equal((await app.inject({method:'POST',url:'/api/stickers',headers:{cookie},payload:input()})).statusCode,403);
     const created=await app.inject({method:'POST',url:'/api/stickers',headers,payload:input()});assert.equal(created.statusCode,201,created.body);const item=created.json();
-    const content=await app.inject({url:`/api/stickers/${item.stickerId}/content`,headers});assert.equal(content.headers['content-type'],'image/png');assert.deepEqual(content.rawPayload,png);
+    const content=await app.inject({url:`/api/stickers/${item.stickerId}/content`,headers});assert.equal(content.headers['content-type'],'image/png');assert.equal(content.headers['cache-control'],'private, max-age=86400');assert.ok(content.headers.etag);assert.deepEqual(content.rawPayload,png);
+    const notModified=await app.inject({url:`/api/stickers/${item.stickerId}/content`,headers:{...headers,'if-none-match':String(content.headers.etag)}});assert.equal(notModified.statusCode,304);
     const bound=await app.inject({method:'PUT',url:`/api/bots/${bot.id}/stickers/bindings/${item.stickerId}`,headers,payload:{enabled:true}});assert.equal(bound.statusCode,200,bound.body);assert.equal(bound.json().sync.enabledCount,1);
     assert.equal((await app.inject({url:`/internal/workers/${bot.id}/stickers`,headers:{authorization:`Bearer ${other.workerToken}`}})).statusCode,401);
     const internal={authorization:`Bearer ${bot.workerToken}`},manifest=await app.inject({url:`/internal/workers/${bot.id}/stickers`,headers:internal});assert.equal(manifest.json().stickers.length,1);
@@ -167,4 +174,33 @@ test('AI sticker tagging uses a compressed first frame and returns validated sug
   let calls=0;const request:typeof fetch=async(_url,init)=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.store,false);assert.match(body.input[0].content[1].image_url,/^data:image\/png;base64,/);return new Response(JSON.stringify({output:[{content:[{type:'output_text',text:JSON.stringify({name:'cat-surprised',description:'合成示例的惊讶猫',tags:['惊讶','猫']})}]}]}),{status:200});};
   const suggestion=await suggestSticker(png,{modelApi:'openai-responses',baseUrl:'https://model.example/v1',model:'synthetic-vision'},request);assert.deepEqual(suggestion.tags,['惊讶','猫']);assert.equal(calls,1);
   await assert.rejects(()=>suggestSticker(png,{modelApi:'openai-responses',baseUrl:'https://model.example/v1',model:'synthetic-vision'},async()=>new Response(JSON.stringify({output:[]}),{status:200})),/格式无效/);
+});
+
+test('sticker binary parsers tolerate harmless trailing padding, handle JPEG fill bytes safely, and markApplied is idempotent',async t=>{
+  // Trailing bytes after valid PNG/JPEG should be accepted.
+  const paddedPng=Buffer.concat([png,Buffer.from([0,0,0,0])]);
+  assert.equal(inspectSticker(paddedPng).mimeType,'image/png');
+  const jpeg=await sharp({create:{width:3,height:4,channels:3,background:'#ff8800'}}).jpeg().toBuffer();
+  assert.equal(inspectSticker(Buffer.concat([jpeg,Buffer.from([0,0])])).mimeType,'image/jpeg');
+  // Truncated JPEG ending in 0xFF fill bytes must throw a validation error rather than RangeError.
+  const truncatedFf=Buffer.from([0xff,0xd8,0xff,0xff,0xff]);
+  assert.throws(()=>inspectSticker(truncatedFf),/JPEG/);
+  // WebP container without VP8/VP8L/ANMF frame chunk must be rejected.
+  const emptyWebp=Buffer.from('RIFF\x10\x00\x00\x00WEBPJUNK\x04\x00\x00\x00test','latin1');
+  assert.throws(()=>inspectSticker(emptyWebp),/WebP/);
+  // markApplied skips redundant writes and change notifications; disabled global stickers report empty usedByBots; delete checks expectedRevision.
+  const {db,bot}=fixture(t);
+  const global=db.stickers.create(input('toggle-cat'));
+  const hash=db.stickers.workerManifest(bot.id).snapshotHash;
+  db.stickers.markApplied(bot.id,{snapshotHash:hash,count:1});
+  const cursorAfterFirst=db.getEventCursor();
+  db.stickers.markApplied(bot.id,{snapshotHash:hash,count:1});
+  assert.equal(db.getEventCursor(),cursorAfterFirst);
+  db.stickers.update(global.stickerId,{enabled:false});
+  assert.deepEqual(db.stickers.listGlobal()[0]!.usedByBots,[]);
+  assert.throws(()=>db.stickers.delete(global.stickerId,undefined,999),/版本冲突/);
+  // exportStickerZip pre-checks total bytes before invoking blob loader.
+  let blobReads=0;
+  assert.throws(()=>exportStickerZip([{...global,sizeBytes:101*1024*1024}],()=>{blobReads++;return png;}),/50 MiB/);
+  assert.equal(blobReads,0);
 });

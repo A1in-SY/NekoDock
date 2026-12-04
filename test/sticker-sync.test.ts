@@ -102,3 +102,22 @@ test('a successful unchanged manifest reclaims blobs left by an interrupted upda
   assert.equal(existsSync(orphan), false);
   assert.equal(sync.resolve('sticker-1').file, `base64://${png.toString('base64')}`);
 });
+
+test('unchanged manifest polls do not repeatedly report applied status to Console', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'nekodock-sticker-quiet-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const current = manifest([record()]);
+  let reported = 0;
+  const sync = new StickerSync({
+    dataDir: dir,
+    logger,
+    fetchManifest: async () => current,
+    fetchBlob: async () => ({ content: png.toString('base64') }),
+    reportApplied: async () => { reported++; },
+  });
+  t.after(() => sync.close());
+  await sync.sync();
+  await sync.sync();
+  await sync.sync();
+  assert.equal(reported, 1);
+});

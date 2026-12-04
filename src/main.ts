@@ -309,6 +309,7 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   if(config.target.type==='group' && config.replyDecision.mode==='jev') {
     replyDecision=new ReplyDecisionCoordinator({store,config:config.replyDecision,
       configRevision:createHash('sha256').update(JSON.stringify(config.replyDecision)).digest('hex'),
+      inspectionConfigRevision:config.configRevision,
       logger,signal:controller.signal,fetch:decisionNetwork.fetch,notify:()=>processor.notify(),
       ...(config.reactions.enabled&&config.reactions.jevEnabled?{lightReaction:{threshold:config.reactions.threshold,enqueue:(messageId:string)=>processor.queueLightReaction(messageId)}}:{}),
       ...(inspection?{onInspection:snapshot=>inspection.decision(snapshot),inspectionSecrets:secrets}:{})});
@@ -349,18 +350,22 @@ function createRuntime(config:Config, signal:AbortSignal, identity?:ManagedIdent
   plugins?.start();
   skillSync?.start();
   stickerSync?.start();
-  let previewCache:PromptPreview|undefined,previewFlight:Promise<void>|undefined,previewReportedAt=0;
-  const previewSnapshotHash=()=>stickerSync?createHash('sha256').update(JSON.stringify([skillSync?.state.snapshotHash??'empty',stickerSync.state.snapshotHash])).digest('hex'):skillSync?.state.snapshotHash??'empty';
+  let previewCache:PromptPreview|undefined,previewCacheKey='',previewFlight:Promise<void>|undefined,previewReportedAt=0;
+  const previewKey=()=>JSON.stringify([skillSync?.state.snapshotHash??'empty',stickerSync?stickerSync.state.snapshotHash??'':null]);
   const refreshPreview=()=>{
     if(!inspection||controller.signal.aborted||previewFlight||skillSync&&!skillSync.state.snapshotHash||stickerSync&&!stickerSync.state.snapshotHash)return;
-    const hash=previewSnapshotHash();
+    const key=previewKey();
+    const skillHash=skillSync?.state.snapshotHash??'empty';
+    const stickerHash=stickerSync?.state.snapshotHash??undefined;
     previewFlight=(async()=>{
       try {
-        if(!previewCache||previewCache.currentSnapshotHash!==hash) {
-          const preview=await agent.previewPrompt({taskManagement:!!identity,recallEnabled:true});
+        if(!previewCache||previewCacheKey!==key) {
+          const preview=await agent.previewPrompt({taskManagement:!!identity,recallEnabled:true,signal:controller.signal});
           if(controller.signal.aborted)return;
-          if(previewSnapshotHash()!==hash)return;
-          previewCache={...preview,currentSnapshotHash:hash};previewReportedAt=0;
+          if(previewKey()!==key)return;
+          previewCache={...preview,currentSnapshotHash:skillHash,...(stickerHash?{stickerSnapshotHash:stickerHash}:{})};
+          previewCacheKey=key;
+          previewReportedAt=0;
         }
         if(previewCache&&Date.now()-previewReportedAt>=30_000) { inspection.preview(previewCache);previewReportedAt=Date.now(); }
       } catch { if(!controller.signal.aborted)logEvent(logger,'warn','context.inspection.preview_failed'); }

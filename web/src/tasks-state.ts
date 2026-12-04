@@ -90,6 +90,7 @@ export function taskDetailEvents(events: TaskRunDetail["events"], status: TaskRu
   let thinkingIndex: number | undefined;
   const tools = new Map<string, number>();
   for (const event of events) {
+    if (event.type === "context.snapshot") continue;
     const itemId = typeof event.payload.itemId === "string" ? event.payload.itemId : "";
     if (event.type === "thinking.updated") {
       if (thinkingIndex === undefined) { thinkingIndex = result.length; result.push(event); }

@@ -28,12 +28,13 @@ export interface PromptPreview {
   schemaVersion: 1; configRevision: number; generatedAt: number;
   model: string; api: string; thinkingLevel: string; supportsImages: boolean;
   contextWindow: number; estimatedTokens: number; systemPrompt: string; sections: PromptSection[];
-  skills: InspectedSkill[]; tools: InspectedTool[]; currentSnapshotHash?: string;
+  skills: InspectedSkill[]; tools: InspectedTool[]; currentSnapshotHash?: string; stickerSnapshotHash?: string;
   permissions: Record<string, boolean>;
 }
 export interface ReplyDecisionSnapshot {
   schemaVersion: 1; decisionId: string; configRevision: number | string;
   startedAt: number; durationMs: number; model: string; threshold: number;
+  lightReactionThreshold?: number; lightReactionMessageId?: string;
   status: 'completed' | 'timeout' | 'http_error' | 'invalid_response' | 'cancelled' | 'queue_full';
   errorCode?: string;
   candidates: Array<{messageId: string; text: string; score?: number; triggered: boolean}>;

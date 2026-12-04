@@ -32,13 +32,17 @@ test('chat vision converts animated GIF and WebP to their first frame without ch
   }
 });
 
-test('chat vision keeps small still images intact and enforces the existing image budget', async () => {
-  for (const format of ['png', 'jpeg', 'gif', 'webp'] as const) {
+test('chat vision keeps small still non-GIF images intact, converts still GIF to PNG, and enforces the existing image budget', async () => {
+  for (const format of ['png', 'jpeg', 'webp'] as const) {
     const source = await sharp({ create: { width: 3, height: 4, channels: 4, background: '#ffaa00' } }).toFormat(format).toBuffer();
     const prepared = await prepareModelImage(source, `image/${format}`);
     assert.equal(prepared.data, source.toString('base64'));
     assert.equal(prepared.mimeType, `image/${format}`);
   }
+  const stillGif = await sharp({ create: { width: 3, height: 4, channels: 4, background: '#ffaa00' } }).gif().toBuffer();
+  const preparedGif = await prepareModelImage(stillGif, 'image/gif');
+  assert.equal(preparedGif.mimeType, 'image/png');
+  await assertModelImage(`data:${preparedGif.mimeType};base64,${preparedGif.data}`);
   const prepared = await prepareModelImage(largeModelImage(), 'image/png');
   await assertModelImage(`data:${prepared.mimeType};base64,${prepared.data}`);
   for (const format of ['gif', 'webp'] as const) {

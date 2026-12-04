@@ -160,7 +160,7 @@ export function Conversation({ bot }: { bot: PublicBot }) {
   };
   useEffect(() => {
     setDecisions([]);
-    if (bot.targetType !== 'group' || bot.config.replyMode !== 'jev') return;
+    if (bot.targetType !== 'group') return;
     const controller = new AbortController(); let running = false, initial = true;
     let records: ReplyDecisionSnapshot[] = [];
     const refresh = async () => {
@@ -178,7 +178,9 @@ export function Conversation({ bot }: { bot: PublicBot }) {
       catch { /* Observation availability never interrupts the conversation view. */ }
       finally { running = false; }
     };
-    void refresh(); const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
+    void refresh();
+    if (bot.config.replyMode !== 'jev') return () => { controller.abort(); };
+    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
     return () => { controller.abort(); clearInterval(timer); };
   }, [bot.id, bot.targetType, bot.config.replyMode]);
   const decisionMap = useMemo(() => decisionsByMessage(decisions), [decisions]);
@@ -405,7 +407,7 @@ function EventItem({ event, botId, decisions, stickerPreview = false }: { event:
     const events = Array.isArray(p.events) ? p.events as ConsoleEvent[] : [];
     const nested = conversationDisplay({ id: "task", agentSessionId: null, startedAt: event.time, cursor: 0, nextBefore: null, items: events,
       usage: { input: null, cached: null, output: null, total: null }, context: { used: null, window: null, compactLimit: null } });
-    return <details className="conversation-tool conversation-scheduled"><summary><Icon name="chevron" className="chevron" /><Icon name="calendar" /><span>{text(p.taskName) || "定时任务"}</span><time>{runLabels[run.status as TaskRunStatus] || "任务执行"}</time></summary><div className="scheduled-conversation-body">{(event.runId || text(run.id)) && <ContextInspectorButton botId={botId} runId={event.runId || text(run.id)} />}<p>{deliveryLabels[run.deliveryStatus as TaskDeliveryStatus] || "未发送"}{typeof run.acknowledgedMessages === "number" && run.acknowledgedMessages > 0 ? ` ${run.acknowledgedMessages} 条` : ""}{typeof run.scheduledAt === "number" ? ` · 计划 ${date(run.scheduledAt)}` : ""}</p>{text(run.error) && <p>{text(run.error)}</p>}{nested.map(item => <EventItem key={item.seq} event={item} botId={botId} />)}{events.filter(item => item.type === "script.output").map(item => <pre key={item.seq}>{text(item.payload.text) || text(item.payload.output)}</pre>)}<a href={"#bot/" + encodeURIComponent(botId) + "/tasks"}>查看任务与完整执行记录 <Icon name="arrow" /></a></div></details>;
+    return <details className="conversation-tool conversation-scheduled"><summary><Icon name="chevron" className="chevron" /><Icon name="calendar" /><span>{text(p.taskName) || "定时任务"}</span><time>{runLabels[run.status as TaskRunStatus] || "任务执行"}</time></summary><div className="scheduled-conversation-body">{(event.runId || text(run.id)) && !events.some(item => item.type === "script.output") && <ContextInspectorButton botId={botId} runId={event.runId || text(run.id)} />}<p>{deliveryLabels[run.deliveryStatus as TaskDeliveryStatus] || "未发送"}{typeof run.acknowledgedMessages === "number" && run.acknowledgedMessages > 0 ? ` ${run.acknowledgedMessages} 条` : ""}{typeof run.scheduledAt === "number" ? ` · 计划 ${date(run.scheduledAt)}` : ""}</p>{text(run.error) && <p>{text(run.error)}</p>}{nested.map(item => <EventItem key={item.seq} event={item} botId={botId} />)}{events.filter(item => item.type === "script.output").map(item => <pre key={item.seq}>{text(item.payload.text) || text(item.payload.output)}</pre>)}<a href={"#bot/" + encodeURIComponent(botId) + "/tasks"}>查看任务与完整执行记录 <Icon name="arrow" /></a></div></details>;
   }
   if (event.type === "thinking.updated")
     return (
@@ -449,7 +451,7 @@ function EventItem({ event, botId, decisions, stickerPreview = false }: { event:
       {Array.isArray(p.assets) && p.assets.map((asset, index) => { const value = object(asset); return (value.type === 'video' || value.type === 'image') && typeof value.id === 'string'
         ? <PluginMediaAttachment key={value.id} asset={value} botId={botId} />
         : <span key={index}>{text(value.title)}</span>; })}
-    </RecalledBody></div></article>;
+    </RecalledBody><ReactionBadges value={p.reactions} /></div></article>;
   if (event.type === 'reaction.updated') {
     const labels: Record<string, string> = { started: '正在提交', sent: '已送达', failed: '失败', unconfirmed: '未确认', cancelled: '已取消' };
     return <div className="conversation-tool reaction-status" role="status"><summary><span>{p.action === 'remove' ? '取消贴表情' : '贴表情'} {text(p.emoji) || text(p.emojiId)}</span><span>消息 {text(p.messageId)}</span><time>{labels[text(p.status)] || text(p.status)}</time></summary>{text(p.code) && <p>{text(p.code)}</p>}</div>;

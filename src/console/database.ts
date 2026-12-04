@@ -180,7 +180,12 @@ export class ConsoleDatabase {
           const revisions = this.db.prepare('SELECT config_cipher FROM config_revisions WHERE bot_id=?').all(id) as Array<{ config_cipher: string }>;
           const values = revisions.flatMap(row => {
             const config = this.decrypt(row.config_cipher) as BotSettings;
-            return SECRET_FIELDS.map(field => config[field]).filter((value): value is string => typeof value === 'string' && value.length > 0);
+            const fields = SECRET_FIELDS.map(field => config[field]).filter((value): value is string => typeof value === 'string' && value.length >= 4);
+            const proxy = proxySecrets({
+              enabled: config.proxyEnabled, url: config.proxyUrl, username: config.proxyUsername,
+              password: config.proxyPassword, noProxy: config.proxyNoProxy, forTools: config.proxyForTools,
+            }).filter(value => value.length >= 4);
+            return [...fields, ...proxy];
           });
           const connection = this.getNapcatConnection(bot.connectionId);
           return [...values, bot.workerToken, ...(connection?.token ? [connection.token] : [])];
@@ -284,7 +289,11 @@ export class ConsoleDatabase {
       const now = Date.now();
       const result = this.db.prepare('INSERT INTO napcat_inbound(bot_id,event_cipher,bytes,created_at) VALUES (?,?,?,?)').run(botId, this.encrypt(event), bytes, now);
       this.db.prepare('INSERT INTO napcat_inbound_dedup(bot_id,dedup_key,created_at) VALUES (?,?,?)').run(botId, dedupKey, now);
-      this.db.prepare('DELETE FROM napcat_inbound_dedup WHERE bot_id=? AND rowid NOT IN (SELECT rowid FROM napcat_inbound_dedup WHERE bot_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?)').run(botId, botId, NAPCAT_QUEUE_LIMITS.dedupMessages);
+      if (dedupKey.startsWith('reaction:')) {
+        this.db.prepare("DELETE FROM napcat_inbound_dedup WHERE bot_id=? AND dedup_key LIKE 'reaction:%' AND rowid NOT IN (SELECT rowid FROM napcat_inbound_dedup WHERE bot_id=? AND dedup_key LIKE 'reaction:%' ORDER BY created_at DESC,rowid DESC LIMIT 2000)").run(botId, botId);
+      } else {
+        this.db.prepare("DELETE FROM napcat_inbound_dedup WHERE bot_id=? AND dedup_key NOT LIKE 'reaction:%' AND rowid NOT IN (SELECT rowid FROM napcat_inbound_dedup WHERE bot_id=? AND dedup_key NOT LIKE 'reaction:%' ORDER BY created_at DESC,rowid DESC LIMIT ?)").run(botId, botId, NAPCAT_QUEUE_LIMITS.dedupMessages);
+      }
       this.images.register(botId, event, now);
       this.stickers.registerIncoming(botId, event, now);
       this.forwards.register(botId, event, this.requireConnection(bot.connectionId).accountId ?? '', now);
@@ -897,6 +906,12 @@ export class ConsoleDatabase {
     this.db.prepare('DELETE FROM napcat_inbound_dedup WHERE bot_id=? AND created_at<?').run(botId, cutoff);
   }
   private requireBot(id: string): BotRecord { const bot = this.getBot(id); if (!bot) throw new Error('实例不存在'); return bot; }
+  getBotConfigRevision(id: string, revision: number): BotSettings | null {
+    if (!Number.isSafeInteger(revision) || revision < 1) return null;
+    const row = this.db.prepare('SELECT config_cipher FROM config_revisions WHERE bot_id=? AND revision=?').get(id, revision) as { config_cipher: string } | undefined;
+    return row ? this.managedSettings(validateSettings(this.decrypt(row.config_cipher))) : null;
+  }
+
   private selectBot(): string { return 'SELECT b.*,c.config_cipher FROM bots b JOIN config_revisions c ON c.bot_id=b.id AND c.revision=b.desired_revision'; }
   private botRecord(row: BotRow): BotRecord {
     const connection = this.requireConnection(row.connection_id);

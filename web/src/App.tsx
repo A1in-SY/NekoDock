@@ -1001,13 +1001,17 @@ function CreateDrawer({
       const config = template
         ? bots.find((b) => b.id === template)?.config
         : defaults;
+      const baseSettings = instanceSettings(config || defaults);
+      const nextSettings = targetType === "private"
+        ? { ...baseSettings, reactionEnabled: false, reactionJevEnabled: false }
+        : baseSettings;
       const result = await post<PublicBot>("/api/bots", {
         name: name.trim(),
         description: description.trim(),
         targetType,
         targetId,
         connectionId,
-        config: instanceSettings(config || defaults),
+        config: nextSettings,
         ...(template ? { copyFrom: template } : {}),
       });
       onCreated(result);

@@ -113,7 +113,7 @@ export function validateSettings(input: unknown, existing?: BotSettings): BotSet
   for (const key of ['reactionEnabled','reactionJevEnabled','stickerEnabled','stickerCollectEnabled','stickerCreatorOnly','stickerPreviewEnabled'] as const) if(typeof config[key]!=='boolean')throw new Error(`${key} 类型无效`);
   if(!Number.isInteger(config.reactionMaxPerRun)||config.reactionMaxPerRun<1||config.reactionMaxPerRun>10)throw new Error('单轮贴表情上限必须为 1 至 10');
   if(!Number.isInteger(config.stickerMaxPerRun)||config.stickerMaxPerRun<1||config.stickerMaxPerRun>5)throw new Error('单轮表情包上限必须为 1 至 5');
-  if(!Number.isFinite(config.reactionThreshold)||config.reactionThreshold<0||config.reactionThreshold>1||config.reactionJevEnabled&&config.reactionThreshold>=config.replyJudgeThreshold)throw new Error('轻互动下限必须小于主回复阈值且介于 0 至 1');
+  if(!Number.isFinite(config.reactionThreshold)||config.reactionThreshold<0||config.reactionThreshold>1||(config.reactionEnabled&&config.replyMode==='jev'&&config.reactionJevEnabled&&config.reactionThreshold>=config.replyJudgeThreshold))throw new Error('轻互动下限必须小于主回复阈值且介于 0 至 1');
   positiveUnit(config.reactionCooldownSeconds,'reactionCooldownSeconds',1000);
   probability(config.replyProbability, 'replyProbability');
   probability(config.voiceProbability, 'voiceProbability');
@@ -225,6 +225,12 @@ export function settingsFromEnv(env: Record<string, string | undefined>, persona
     replyMode: parsed.replyDecision.mode, replyJudgeBaseUrl: parsed.replyDecision.baseUrl, replyJudgeModel: parsed.replyDecision.model,
     replyJudgeApiKey: parsed.replyDecision.apiKey, replyJudgeThreshold: parsed.replyDecision.threshold,
     replyJudgeTimeout: parsed.replyDecision.timeoutMs / 1000, replyJudgeInstructions: parsed.replyDecision.instructions,
+    reactionEnabled: parsed.reactions.enabled, reactionMaxPerRun: parsed.reactions.maxPerRun,
+    reactionJevEnabled: parsed.reactions.jevEnabled, reactionThreshold: parsed.reactions.threshold,
+    reactionCooldownSeconds: parsed.reactions.cooldownMs / 1000,
+    stickerEnabled: parsed.stickers.enabled, stickerMaxPerRun: parsed.stickers.maxPerRun,
+    stickerCollectEnabled: parsed.stickers.collectEnabled, stickerCreatorOnly: parsed.stickers.creatorOnly,
+    stickerPreviewEnabled: parsed.stickers.previewEnabled,
     voiceEnabled: parsed.voiceReplyEnabled, voiceProbability: Number(env.VOICE_REPLY_PROBABILITY ?? 0.2) * 100,
     batchSize: parsed.batchSize, replyMaxChars: parsed.replyMaxChars, modelTimeout: parsed.agentTimeoutMs / 1000,
     actionTimeout: parsed.actionTimeoutMs / 1000, retrySeconds: parsed.retryMs / 1000, reconnectSeconds: parsed.reconnectMs / 1000,

@@ -27,7 +27,8 @@ test('memory detail merges cumulative thinking and paired tools without mixing j
     {seq:2,jobId:'two',time:2,type:'thinking.updated',payload:{itemId:'a',text:'other'}},
     {seq:3,jobId:'one',time:3,type:'thinking.updated',payload:{itemId:'a',text:'complete',status:'completed'}},
     {seq:4,jobId:'one',time:4,type:'tool.started',payload:{itemId:'b',tool:'search_memory'}},
-    {seq:5,jobId:'one',time:5,type:'tool.completed',payload:{itemId:'b',status:'completed'}}
+    {seq:5,jobId:'one',time:5,type:'context.snapshot',payload:{requestIndex:1}},
+    {seq:6,jobId:'one',time:6,type:'tool.completed',payload:{itemId:'b',status:'completed'}}
   ];
   const output=memoryDetailEvents({enabled:true,version:1,cursor:0,highWater:0,items:[],jobs:[],events},'one');
   assert.equal(output.length,2);assert.equal(output[0]!.payload.text,'complete');assert.equal(output[1]!.payload.tool,'search_memory');assert.equal(output[1]!.type,'tool.completed');

@@ -8,7 +8,7 @@ export function validateStickerCollection(value: unknown): StickerCollectionRequ
     || ['sourceMessageId','targetMessageId'].some(key => typeof request[key] !== 'string' || !request[key] || (request[key] as string).length > 200)
     || typeof request.name !== 'string' || !request.name.trim() || request.name.length > 64
     || typeof request.description !== 'string' || request.description.length > 500
-    || !Array.isArray(request.tags) || request.tags.length > 12 || request.tags.some(tag => typeof tag !== 'string' || !tag.trim() || tag.length > 64))
-    throw new Error('Invalid sticker collection arguments: name <= 64, description <= 500 and at most 12 tags.');
+    || !Array.isArray(request.tags) || request.tags.length > 12 || request.tags.some(tag => typeof tag !== 'string' || !tag.trim() || tag.trim().length > 32))
+    throw new Error('Invalid sticker collection arguments: name <= 64, description <= 500 and at most 12 tags (each <= 32 characters).');
   return request as unknown as StickerCollectionRequest;
 }

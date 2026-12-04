@@ -28,7 +28,11 @@ export interface PiConfig {
 }
 export interface PiStart {
   type: 'start'; operation: 'run' | 'append' | 'compact' | 'scheduled' | 'memory' | 'preview'; config: PiConfig;
-  inspection?: { runId: string; configRevision: number; requestIndexOffset: number; secrets: string[]; memory?: Record<string, unknown> };
+  inspection?: {
+    runId: string; configRevision: number; requestIndexOffset: number; secrets: string[];
+    memory?: Record<string, unknown>;
+    promptParts?: { baseInstructions?: string; persona?: string; stickerDirectory?: string; operationLabel?: string };
+  };
   taskManagement?: boolean; taskState?: boolean;
   skillManagement?: boolean;
   stickerCollection?: boolean;

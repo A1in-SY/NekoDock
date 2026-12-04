@@ -35,7 +35,7 @@ function ForwardRecord({ content, botId, images, depth = 1 }: { content: Record<
             if (segment.type === 'image') return <div className="forward-node-image" key={segmentIndex}><IncomingImageAttachment image={forwardImageAttachment(segment.assetId, images)} botId={botId} />{text(segment.error) && <p className="forward-content-status">{text(segment.error)}</p>}</div>;
             if (segment.type === 'forward') return <ForwardRecord key={text(segment.path) || segmentIndex} content={segment} botId={botId} images={images} depth={depth + 1} />;
             if (segment.type === 'media') {
-              const label: Record<string, string> = { record: '语音', video: '视频', file: '文件', face: '表情', json: '分享卡片', xml: '分享卡片', at: '艾特', reply: '原记录引用' };
+              const label: Record<string, string> = { record: '语音', video: '视频', file: '文件', face: '表情', sticker: '表情包', json: '分享卡片', xml: '分享卡片', at: '艾特', reply: '原记录引用' };
               return <span className="forward-node-media" key={segmentIndex}>[{label[text(segment.kind)] || text(segment.kind) || '附件'}{text(segment.name) ? ` · ${text(segment.name)}` : ''}]{text(segment.text) ? ` ${text(segment.text)}` : ''}</span>;
             }
             return null;

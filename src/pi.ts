@@ -22,6 +22,7 @@ import { memoryOrganizerInput, memoryOrganizerResult } from './pi-memory.js';
 import { recoverContextReceipts, type PiContextStart, type ContextImage } from './pi-context.js';
 import { workspacePath } from './pi-tools.js';
 import type { ContextCommit, ChatContextMessage, ChatRecallEvent } from './chat-context-contract.js';
+import { INCOMING_IMAGE_MAX_COUNT, INCOMING_STICKER_IMAGE_INDEX_START } from './incoming-image-contract.js';
 import { prepareModelImage } from './model-image.js';
 import { abortable } from './abortable.js';
 import type { ContextSnapshot, PromptPreview } from './context-inspector-contract.js';
@@ -181,11 +182,48 @@ export class PiRunner implements AgentRunner {
       };
       for (const message of [...updated.messages, ...updated.references, ...updated.revisions.map(item => item.message)]) withPreparedImages(message);
       const imageData: Record<string, ContextImage> = {};
-      if (this.options.supportsImages) for (const message of [...updated.messages, ...updated.references, ...updated.revisions.map(item => item.message)]) {
-        for (const asset of message.assets ?? []) {
-          if (asset.type !== 'image' || asset.modelInput===false || !asset.path || asset.status && asset.status !== 'ready' || imageData[asset.path]) continue;
+      if (this.options.supportsImages) {
+        const triggerIds = new Set(batch.messages.filter(message => message.trigger).map(message => message.messageId));
+        const isBackgroundSticker = (message: ChatContextMessage, asset: import('./chat-context-contract.js').ChatAsset, fromReference: boolean) =>
+          !fromReference && !(message.messageId && triggerIds.has(message.messageId))
+          && asset.imageIndex !== undefined
+          && asset.imageIndex >= INCOMING_STICKER_IMAGE_INDEX_START
+          && asset.imageIndex < INCOMING_STICKER_IMAGE_INDEX_START + INCOMING_IMAGE_MAX_COUNT;
+        const candidates: Array<{ asset: import('./chat-context-contract.js').ChatAsset; priority: number; order: number }> = [];
+        let order = 0;
+        const collect = (message: ChatContextMessage, fromReference: boolean) => {
+          for (const asset of message.assets ?? []) {
+            if (asset.type !== 'image' || asset.modelInput === false || !asset.path || (asset.status && asset.status !== 'ready')) continue;
+            const bgSticker = isBackgroundSticker(message, asset, fromReference);
+            const priority = fromReference || (message.messageId && triggerIds.has(message.messageId)) ? 2 : bgSticker ? 0 : 1;
+            candidates.push({ asset, priority, order: order++ });
+          }
+        };
+        for (const message of updated.messages) collect(message, false);
+        for (const message of updated.references) collect(message, true);
+        for (const item of updated.revisions) collect(item.message, true);
+
+        const maxInlineImages = 16;
+        const maxBackgroundStickers = 4;
+        const selectedPaths = new Set<string>();
+        const keptAssets = new Set<import('./chat-context-contract.js').ChatAsset>();
+        let bgStickerCount = 0;
+        // Prefer triggers/references first, then ordinary photos, then newest background stickers.
+        const prioritized = [...candidates].sort((a, b) => b.priority - a.priority || b.order - a.order);
+        for (const item of prioritized) {
+          const alreadySelected = selectedPaths.has(item.asset.path!);
+          if (!alreadySelected && selectedPaths.size >= maxInlineImages) { item.asset.modelInput = false; continue; }
+          if (item.priority === 0 && !alreadySelected && bgStickerCount >= maxBackgroundStickers) { item.asset.modelInput = false; continue; }
+          keptAssets.add(item.asset);
+          if (!alreadySelected) {
+            selectedPaths.add(item.asset.path!);
+            if (item.priority === 0) bgStickerCount++;
+          }
+        }
+        for (const { asset } of candidates) {
+          if (!keptAssets.has(asset) || !asset.path || imageData[asset.path]) continue;
           try {
-            imageData[asset.path] = await contextImage(this.options.workspace, asset.path, this.options.imageMaxBytes ?? 10 * 1024 * 1024,this.options.mediaRoot);
+            imageData[asset.path] = await contextImage(this.options.workspace, asset.path, this.options.imageMaxBytes ?? 10 * 1024 * 1024, this.options.mediaRoot);
           } catch { asset.status = 'failed'; asset.error = 'Image content is unavailable for this input.'; }
         }
       }
@@ -251,11 +289,17 @@ export class PiRunner implements AgentRunner {
     await this.execute('memory', null, JSON.stringify(memoryOrganizerInput(input)), [], () => {}, signal, undefined, observer, undefined, undefined, undefined, tools,undefined,undefined,undefined,input.jobId);
   }
 
-  async previewPrompt(options: {taskManagement?:boolean;recallEnabled?:boolean} = {}): Promise<PromptPreview> {
-    const preview = await this.execute('preview',null,'',[],()=>{},new AbortController().signal,
-      options.recallEnabled ? {send:async()=>({accepted:true}),recall:async()=>{throw new Error('Preview cannot execute tools.');}} : undefined,
-      undefined,options.taskManagement === false ? undefined : {manage:async()=>{throw new Error('Preview cannot execute tools.');}},
-      undefined,Math.min(this.options.timeoutMs,15000),undefined,undefined,undefined,this.options.skillTools);
+  async previewPrompt(options: {taskManagement?:boolean;recallEnabled?:boolean;signal?:AbortSignal} = {}): Promise<PromptPreview> {
+    const canReact = this.options.targetType === 'group' && !!this.options.reactionEnabled;
+    const previewReplies: ReplyTools | undefined = options.recallEnabled || canReact ? {
+      send: async () => ({ accepted: true }),
+      ...(options.recallEnabled ? { recall: async () => { throw new Error('Preview cannot execute tools.'); } } : {}),
+      ...(canReact ? { reactMessage: async () => { throw new Error('Preview cannot execute tools.'); } } : {}),
+    } : undefined;
+    const preview = await this.execute('preview', null, '', [], () => {}, options.signal ?? new AbortController().signal,
+      previewReplies,
+      undefined, options.taskManagement === false ? undefined : { manage: async () => { throw new Error('Preview cannot execute tools.'); } },
+      undefined, Math.min(this.options.timeoutMs, 15000), undefined, undefined, undefined, this.options.skillTools);
     if (!preview) throw new Error('PI_PREVIEW_UNAVAILABLE');
     return preview;
   }
@@ -286,9 +330,21 @@ export class PiRunner implements AgentRunner {
         : { ...baseConfigured, ...(skillSnapshot?.dir ? { skillsDir: skillSnapshot.dir } : {}),
           ...((operation === 'run' || operation === 'preview') && baseConfigured.stickerEnabled ? {stickers:getStickers?.() ?? []} : {stickerEnabled:false,stickerCollectEnabled:false,stickers:[]}) };
     const reads = operation === 'memory' ? memoryTools : operation === 'run' || operation === 'preview' ? memoryRead : undefined;
-    const system = reactionOnly?'If a natural group reaction fits this message, call react_message exactly once with one emoji and action add. Otherwise end silently. Do not send chat text or perform other work.'
-      : operation === 'memory' ? await readFile(new URL('../../prompts/memory-consolidation.md', import.meta.url), 'utf8')
-      : `${await readFile(BASE_INSTRUCTIONS_PATH, 'utf8')}\n\n${config.persona}${(operation === 'run' || operation === 'preview') && config.stickerEnabled ? `\n\n${stickerDirectory(config.stickers ?? [])}` : ''}`;
+    const baseInstructions = !reactionOnly && operation !== 'memory' ? await readFile(BASE_INSTRUCTIONS_PATH, 'utf8') : undefined;
+    const stickerCatalogText = !reactionOnly && (operation === 'run' || operation === 'preview') && config.stickerEnabled
+      ? stickerDirectory(config.stickers ?? []) : undefined;
+    const system = reactionOnly
+      ? 'If a natural group reaction fits this message, call react_message exactly once with one emoji and action add. Otherwise end silently. Do not send chat text or perform other work.'
+      : operation === 'memory'
+        ? await readFile(new URL('../../prompts/memory-consolidation.md', import.meta.url), 'utf8')
+        : `${baseInstructions}\n\n${config.persona}${stickerCatalogText ? `\n\n${stickerCatalogText}` : ''}`;
+    const promptParts = reactionOnly
+      ? { operationLabel: '轻互动贴表情指令' }
+      : operation === 'memory'
+        ? { operationLabel: '长期记忆整理指令' }
+        : operation === 'compact'
+          ? { operationLabel: '上下文压缩指令' }
+          : { baseInstructions, persona: config.persona, ...(stickerCatalogText ? { stickerDirectory: stickerCatalogText } : {}) };
     log('info', 'agent.run.started', { resumed: session !== null, model: config.model, api: config.api });
     let requestIndexOffset=this.inspectionIndices.get(observedRunId)??0;
     if(inspectionRequestIndex)try {
@@ -370,7 +426,11 @@ export class PiRunner implements AgentRunner {
             post({ type: 'send-result', id: message.id, accepted: allowed });
           } else if(message.type==='reaction'){
             if(failure||signal.aborted||operation!=='run'||config.targetType!=='group'||!config.reactionEnabled||!replies?.reactMessage){post({type:'reaction-result',id:message.id,ok:false,error:{code:'REACTION_UNAVAILABLE',message:'Reactions are unavailable for this execution.'}});return;}
-            try{const result=await replies.reactMessage(validateReactionRequest(message.request),{toolCallId:message.toolCallId});accepted++;post({type:'reaction-result',id:message.id,ok:true,result});}
+            try{
+              const result=await replies.reactMessage(validateReactionRequest(message.request),{toolCallId:message.toolCallId});
+              if(result.status==='sent'||result.status==='unconfirmed')accepted++;
+              post({type:'reaction-result',id:message.id,ok:true,result});
+            }
             catch(error){post({type:'reaction-result',id:message.id,ok:false,error:error instanceof ReplyToolError?operationError(error):{code:'REACTION_INVALID_REQUEST',message:(error as Error).message.slice(0,300)}});}
           } else if(message.type==='recall') {
             if(failure||signal.aborted||!replies?.recall||operation!=='run') {
@@ -499,10 +559,11 @@ export class PiRunner implements AgentRunner {
       });
       post({ type: 'start', operation, reactionOnly, config, session, prompt, system, images,taskManagement:!!tasks,taskState:!!state,
         inspection:{runId:observedRunId,configRevision,requestIndexOffset,
-          secrets:[...presentationSecrets,config.apiKey??'',...proxySecrets(config.networkProxy)],...(memoryInspection?{memory:memoryInspection}:{})},
+          secrets:[...presentationSecrets,config.apiKey??'',...(config.webSearch && config.webSearch.provider !== 'none' ? [config.webSearch.apiKey ?? ''] : []),...proxySecrets(config.networkProxy)].filter(Boolean),
+          ...(memoryInspection?{memory:memoryInspection}:{}), promptParts},
         skillManagement: (operation === 'run' || operation === 'preview') && !!scopedSkills,
-        stickerCollection: operation === 'run' && !!config.stickerEnabled && !!config.stickerCollectEnabled && !!collectSticker,
-        reactionEnabled:operation==='run'&&config.targetType==='group'&&!!config.reactionEnabled&&!!replies?.reactMessage,
+        stickerCollection: (operation === 'run' || operation === 'preview') && !!config.stickerEnabled && !!config.stickerCollectEnabled && (operation === 'preview' || !!collectSticker),
+        reactionEnabled: (operation === 'run' || operation === 'preview') && config.targetType === 'group' && !!config.reactionEnabled && !!replies?.reactMessage,
         recallEnabled:(operation==='run'||operation==='preview')&&!!replies?.recall,
         memoryRead: !!reads, ...(recalled === undefined ? {} : { recalledMemory: recalled }), ...(context ? {context} : {}) } satisfies PiStart);
       if(operation==='run')this.recallListeners.add(recallListener);

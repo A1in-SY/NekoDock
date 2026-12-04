@@ -304,7 +304,11 @@ export class NapCatClient implements MessageSender {
 
   async reactMessage(messageId:string,emojiId:string,set:boolean,signal:AbortSignal):Promise<void>{
     if(this.options.target.type!=='group')throw new Error('Reactions require a group.');
-    normalizeReactionEmoji(emojiId);await this.request('set_msg_emoji_like',{message_id:messageId,emoji_id:emojiId,set},signal,Date.now()+this.options.actionTimeoutMs,0);
+    const normalized = normalizeReactionEmoji(emojiId).emojiId;
+    const data = object(await this.request('set_msg_emoji_like',{message_id:messageId,emoji_id:normalized,set},signal,Date.now()+this.options.actionTimeoutMs,0));
+    if (typeof data?.result === 'number' && data.result !== 0) {
+      throw Object.assign(new Error(`NapCat reaction rejected (result ${data.result})`), { code: 'NAPCAT_REACTION_REJECTED', deliveryStatus: 'failed' as const });
+    }
   }
   async sendSticker(file:string,summary:string,signal:AbortSignal):Promise<SendReceipt>{return this.sendSegments([{type:'image',data:{file,sub_type:1,summary}}],signal);}
   async sendImage(file: string, signal: AbortSignal): Promise<SendReceipt> {
@@ -330,7 +334,15 @@ export class NapCatClient implements MessageSender {
 
   /** Shared gateways choose the destination from their authenticated instance binding. */
   async sendTo(target: Target, message: NapcatOutgoingMessage, signal: AbortSignal, deadline?: number): Promise<SendReceipt> {
-    if(message.kind==='reaction'){if(target.type!=='group')throw new Error('Reactions require a group.');normalizeReactionEmoji(message.emojiId);await this.request('set_msg_emoji_like',{message_id:message.messageId,emoji_id:message.emojiId,set:message.set},signal,deadline??Date.now()+this.options.actionTimeoutMs,0);return {};}
+    if(message.kind==='reaction'){
+      if(target.type!=='group')throw new Error('Reactions require a group.');
+      const normalized = normalizeReactionEmoji(message.emojiId).emojiId;
+      const data = object(await this.request('set_msg_emoji_like',{message_id:message.messageId,emoji_id:normalized,set:message.set},signal,deadline??Date.now()+this.options.actionTimeoutMs,0));
+      if (typeof data?.result === 'number' && data.result !== 0) {
+        throw Object.assign(new Error(`NapCat reaction rejected (result ${data.result})`), { code: 'NAPCAT_REACTION_REJECTED', deliveryStatus: 'failed' as const });
+      }
+      return {};
+    }
     let segments: Segment[];
     if(message.kind==='sticker')segments=[{type:'image',data:{file:message.file,sub_type:1,summary:message.summary}}];
     else if (message.kind === 'text') segments = textSegments(message.text, message.replyTo);

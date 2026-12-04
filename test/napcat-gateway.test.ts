@@ -618,13 +618,16 @@ test('reaction gateway isolates group ownership and delivers each notice without
   const react=(messageId:string,deliveryId:string,emojiId='128077',botId=f.first.id,set=true)=>f.gateway.send(botId,{kind:'reaction',messageId,emojiId,set,deliveryId,deadline:Date.now()+1500});
   assert.deepEqual(await react('foreign-target','cross-reaction'),{ok:false,code:'QUOTE_TARGET_UNKNOWN',deliveryStatus:'failed'});
   assert.deepEqual(await react('reaction-target','bad-reaction','999999'),{ok:false,code:'NAPCAT_INVALID_SEND_REQUEST',deliveryStatus:'failed'});
+  assert.deepEqual(await react('reaction-target','alias-reaction','thumbs_up'),{ok:false,code:'NAPCAT_INVALID_SEND_REQUEST',deliveryStatus:'failed'});
   assert.deepEqual(await react('reaction-target','private-reaction','128077',f.privateBot.id),{ok:false,code:'NAPCAT_INVALID_SEND_REQUEST',deliveryStatus:'failed'});
   const pending=react('reaction-target','successful-reaction');await waitFor(()=>f.requests.length===1);
   assert.equal(f.requests[0]!.action,'set_msg_emoji_like');assert.deepEqual(f.requests[0]!.params,{message_id:'reaction-target',emoji_id:'128077',set:true});f.answer(f.requests[0]!,{data:{}});assert.deepEqual(await pending,{ok:true});
   assert.deepEqual(await react('reaction-target','successful-reaction'),{ok:true});assert.equal(f.requests.length,1);
   const remove=react('reaction-target','remove-reaction','128077',f.first.id,false);await waitFor(()=>f.requests.length===2);assert.equal((f.requests[1]!.params as {set:boolean}).set,false);f.answer(f.requests[1]!,{data:{}});await remove;
-  for(const [userId,subType,count,emojiId] of [['123','add',1,'128077'],['124','add',2,'128077'],['123','add',1,'128514'],['124','remove',1,'128077']])f.emit({post_type:'notice',notice_type:'group_msg_emoji_like',sub_type:subType,group_id:'1001',self_id:'999',user_id:userId,message_id:'reaction-target',time:1792727200,likes:[{emoji_id:emojiId,count}]});
+  for(const [userId,subType,count,emojiId] of [['123','add',1,'128077'],['124','add',2,'128077'],['123','add',1,'128514'],['124','remove',1,'128077'],['124','remove',1,'128077']])f.emit({post_type:'notice',notice_type:'group_msg_emoji_like',sub_type:subType,group_id:'1001',self_id:'999',user_id:userId,message_id:'reaction-target',time:1792727200,likes:[{emoji_id:emojiId,count}]});
   await waitFor(()=>f.db.pendingNapcatEvents(f.first.id,100).filter(item=>(item.event as {notice_type?:string}).notice_type==='group_msg_emoji_like').length===4);
+  await new Promise(resolve=>setTimeout(resolve,30));
+  assert.equal(f.db.pendingNapcatEvents(f.first.id,100).filter(item=>(item.event as {notice_type?:string}).notice_type==='group_msg_emoji_like').length,4);
   assert.equal(f.db.pendingNapcatEvents(f.second.id).filter(item=>(item.event as {notice_type?:string}).notice_type==='group_msg_emoji_like').length,0);
   f.emit({post_type:'notice',notice_type:'group_recall',self_id:'999',group_id:'1001',user_id:'123',operator_id:'123',message_id:'reaction-target',time:1792727201});
   await waitFor(()=>f.db.messageState.get(f.first.id,'reaction-target')?.recalled===1);

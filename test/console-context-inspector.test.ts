@@ -161,4 +161,19 @@ test('inspection HTTP endpoints enforce administrator and Worker authentication 
   await db.contextInspector.ingestPreview(bot.id, { ...preview(hash), configRevision: 2 });
   const unavailable = (await app.inject({ url: adminPaths[2], headers: admin })).json();
   assert.equal(unavailable.status, 'unavailable'); assert.equal(unavailable.preview, null);
+  // Sticker-enabled bot reports unavailable when preview hash mismatches applied state, pending when synced=false, and current once synced.
+  const stickerBot = db.createBot({ name: 'Sticker preview bot', targetType: 'group', targetId: '10003', config: { stickerEnabled: true } });
+  const skillHash = db.skills.workerManifest(stickerBot.id).snapshotHash;
+  const stickerHash = db.stickers.workerManifest(stickerBot.id).snapshotHash;
+  db.skills.markApplied(stickerBot.id, { snapshotHash: skillHash, count: 0 });
+  db.setDesiredState(stickerBot.id, 'running'); db.setRuntime(stickerBot.id, { state: 'running' });
+  db.ingestHeartbeat(stickerBot.id, { revision: 1, connected: true, processing: false, drained: true, events: [] });
+  const staleStickerHash = '0'.repeat(64);
+  await db.contextInspector.ingestPreview(stickerBot.id, { ...preview(skillHash), stickerSnapshotHash: staleStickerHash });
+  assert.equal((await app.inject({ url: `/api/bots/${stickerBot.id}/prompt-preview`, headers: admin })).json().status, 'unavailable');
+  db.stickers.markApplied(stickerBot.id, { snapshotHash: staleStickerHash, count: 0 });
+  assert.equal((await app.inject({ url: `/api/bots/${stickerBot.id}/prompt-preview`, headers: admin })).json().status, 'pending');
+  db.stickers.markApplied(stickerBot.id, { snapshotHash: stickerHash, count: 0 });
+  await db.contextInspector.ingestPreview(stickerBot.id, { ...preview(skillHash), stickerSnapshotHash: stickerHash });
+  assert.equal((await app.inject({ url: `/api/bots/${stickerBot.id}/prompt-preview`, headers: admin })).json().status, 'current');
 });

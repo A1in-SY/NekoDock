@@ -32,7 +32,7 @@ export const IMAGE_TRANSIT_TASK_LIMITS = { count: 1000, encryptedSourceBytes: 32
 const mimeFor = (extension: string) => `image/${extension === 'jpg' ? 'jpeg' : extension}`;
 const extensionFor = (mime: string) => ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' })[mime];
 const failure = (message: string, statusCode = 404) => Object.assign(new Error(message), { statusCode });
-const qqImageHosts = new Set(['multimedia.nt.qq.com.cn', 'gchat.qpic.cn', 'c2cpicdw.qpic.cn']);
+const qqImageHosts = new Set(['multimedia.nt.qq.com.cn', 'gchat.qpic.cn', 'c2cpicdw.qpic.cn', 'gxh.vip.qq.com']);
 
 function sourceFingerprint(source: string): string | null {
   if (!source.startsWith('base64://')) {
@@ -409,7 +409,7 @@ export class ConsoleImagePrefetch {
           let status: number | undefined;
           try {
             bytes = await readIncomingImage(item.source, { workspace, maxBytes: config.imageMaxMiB * MiB, timeoutMs: config.imageTimeout * 1000,
-              fetch: async (input, init) => { const response = await (this.options.fetch ?? network.fetch)(input, init); status = response.status; return response; } }, signal);
+              fetch: async (input, init) => { const response = await (this.options.fetch ?? network.fetch)(input, { ...init, redirect: 'error' }); status = response.status; return response; } }, signal);
             break;
           } catch (error) {
             const message = error instanceof Error ? error.message : '';
