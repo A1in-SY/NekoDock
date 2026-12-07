@@ -34,7 +34,14 @@ export type ModelHandler = (call: ModelCall, response: ServerResponse, index: nu
 
 function messageText(item: Record<string, any>): string {
   if (typeof item.content === 'string') return item.content;
-  return (item.content ?? []).filter((part: any) => ['text', 'input_text', 'output_text'].includes(part.type)).map((part: any) => part.text ?? '').join('');
+  const parts = (item.content ?? []).filter((part: any) => ['text', 'input_text', 'output_text'].includes(part.type)).map((part: any) => part.text ?? '');
+  for (const part of parts) {
+    try {
+      const parsed = JSON.parse(part);
+      if (parsed && Array.isArray(parsed.messages)) return part;
+    } catch {}
+  }
+  return parts.join('');
 }
 export function decodeModelCall(path: string, authorization: string | undefined, body: Record<string, any>): ModelCall {
   const items: Array<Record<string, any>> = body.input ?? body.messages ?? [];

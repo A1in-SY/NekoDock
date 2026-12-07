@@ -144,8 +144,17 @@ test('Pi scheduled execution uses a fresh session and preserves state/send effec
 });
 type Request = Record<string, any>;
 function userTexts(request: Request): string[] {
-  return (request.input ?? request.messages).filter((message: any) => message.role === 'user').map((message: any) =>
-    typeof message.content === 'string' ? message.content : message.content.filter((part: any) => ['text', 'input_text'].includes(part.type)).map((part: any) => part.text).join(''));
+  return (request.input ?? request.messages).filter((message: any) => message.role === 'user').map((message: any) => {
+    if (typeof message.content === 'string') return message.content;
+    const parts = message.content.filter((part: any) => ['text', 'input_text'].includes(part.type)).map((part: any) => part.text);
+    for (const part of parts) {
+      try {
+        const parsed = JSON.parse(part);
+        if (parsed && Array.isArray(parsed.messages)) return part;
+      } catch {}
+    }
+    return parts.join('');
+  });
 }
 function storedUsers(text: string): Array<{ id: string; message: { content: Array<{ type: string; text?: string }> } }> {
   return text.trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.type === 'message' && entry.message.role === 'user');

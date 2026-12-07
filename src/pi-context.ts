@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import {createInterface} from 'node:readline';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { ChatContextMessage, ChatRecallEvent, ContextCommit, ContextSubmission, ContextVersion } from './chat-context-contract.js';
+import { INCOMING_IMAGE_MAX_COUNT, INCOMING_STICKER_IMAGE_INDEX_START } from './incoming-image-contract.js';
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
 
 export interface ContextImage { type: 'image'; data: string; mimeType: string }
@@ -81,14 +82,141 @@ export function contextMessage(message: ChatContextMessage, historical = false):
   };
 }
 
-function paths(message: Json): string[] {
+interface MessageImageEntry {
+  path: string;
+  index: number;
+  kind: string;
+}
+
+interface ImageAnchorOwner {
+  messageId: string;
+  sender: string;
+  index: number;
+  kind: string;
+  replyTarget: boolean;
+  historical: boolean;
+  recalled: boolean;
+}
+
+function imageKind(item: Json, imageIndex?: number): string {
+  if (item.origin === 'plugin') {
+    const pluginId = typeof item.pluginId === 'string' && item.pluginId ? item.pluginId : '';
+    return pluginId ? `plugin:${pluginId}` : 'plugin';
+  }
+  if (imageIndex !== undefined && imageIndex >= INCOMING_STICKER_IMAGE_INDEX_START
+    && imageIndex < INCOMING_STICKER_IMAGE_INDEX_START + INCOMING_IMAGE_MAX_COUNT) return 'sticker';
+  if (imageIndex !== undefined && imageIndex >= INCOMING_STICKER_IMAGE_INDEX_START + INCOMING_IMAGE_MAX_COUNT) return 'forward';
+  return 'image';
+}
+
+function messageImages(message: Json): MessageImageEntry[] {
   const assets = Array.isArray(message.assets) ? message.assets : [];
   const images = Array.isArray(message.images) ? message.images : [];
-  const found = [...assets.filter(item => object(item)?.type === 'image'&&object(item)?.modelInput!==false), ...images]
+  const items = [...assets.filter(item => object(item)?.type === 'image' && object(item)?.modelInput !== false), ...images]
     .map(object).filter((item): item is Json => !!item)
-    .filter(item => item.status === undefined || item.status === 'ready')
-    .map(item => item.path).filter((path): path is string => typeof path === 'string');
-  return [...new Set(found)];
+    .filter(item => item.status === undefined || item.status === 'ready');
+  const seen = new Set<string>();
+  const result: MessageImageEntry[] = [];
+  for (const item of items) {
+    if (typeof item.path !== 'string' || seen.has(item.path)) continue;
+    seen.add(item.path);
+    const rawIndex = typeof item.imageIndex === 'number' && Number.isSafeInteger(item.imageIndex) && item.imageIndex >= 0
+      ? item.imageIndex : undefined;
+    result.push({ path: item.path, index: rawIndex ?? result.length, kind: imageKind(item, rawIndex) });
+  }
+  return result;
+}
+
+function paths(message: Json): string[] {
+  return messageImages(message).map(entry => entry.path);
+}
+
+function sanitizeAnchorSender(value: string): string {
+  return JSON.stringify(value.replace(/[\r\n\u0000-\u001f\u007f]+/gu, ' ').trim().slice(0, 60));
+}
+
+function envelopeImageOwners(envelope: Json): ImageAnchorOwner[][] {
+  const rawMessages = Array.isArray(envelope.messages) ? envelope.messages : [];
+  const replyTargets = new Set(Array.isArray(envelope.replyTargetMessageIds)
+    ? envelope.replyTargetMessageIds.filter((id): id is string => typeof id === 'string') : []);
+  const byPath = new Map<string, ImageAnchorOwner[]>();
+  const orderedPaths: string[] = [];
+  for (const value of rawMessages) {
+    const message = object(value);
+    if (!message) continue;
+    const messageId = typeof message.messageId === 'string' && message.messageId
+      ? message.messageId
+      : typeof message.chatMessageId === 'string' && message.chatMessageId ? message.chatMessageId : 'unknown';
+    const sender = typeof message.senderName === 'string' && message.senderName
+      ? message.senderName
+      : typeof message.senderId === 'string' && message.senderId ? message.senderId : 'unknown';
+    const replyTarget = typeof message.messageId === 'string' && replyTargets.has(message.messageId);
+    const historical = message.historical === true;
+    const recalled = message.recalled === true;
+    for (const entry of messageImages(message)) {
+      let owners = byPath.get(entry.path);
+      if (!owners) {
+        owners = [];
+        byPath.set(entry.path, owners);
+        orderedPaths.push(entry.path);
+      }
+      owners.push({ messageId, sender, index: entry.index, kind: entry.kind, replyTarget, historical, recalled });
+    }
+  }
+  return orderedPaths.map(path => byPath.get(path)!);
+}
+
+function formatImageAnchor(ordinal: number, total: number, owners: ImageAnchorOwner[]): string {
+  const prefix = `Image ${ordinal + 1}/${total}`;
+  if (owners.length === 1) {
+    const owner = owners[0]!;
+    const parts = [
+      prefix,
+      `messageId=${owner.messageId}`,
+      `sender=${sanitizeAnchorSender(owner.sender)}`,
+      `index=${owner.index}`,
+      ...(owner.kind !== 'image' ? [`kind=${owner.kind}`] : []),
+      owner.replyTarget ? 'replyTarget=true' : 'background',
+      ...(owner.historical ? ['historical'] : []),
+      ...(owner.recalled ? ['recalled'] : []),
+    ];
+    return `[${parts.join(' | ')}]`;
+  }
+  const refs = owners.map(owner => {
+    const details = [
+      `sender=${sanitizeAnchorSender(owner.sender)}`,
+      `index=${owner.index}`,
+      ...(owner.kind !== 'image' ? [`kind=${owner.kind}`] : []),
+      owner.replyTarget ? 'replyTarget=true' : 'background',
+      ...(owner.historical ? ['historical'] : []),
+      ...(owner.recalled ? ['recalled'] : []),
+    ];
+    return `messageId=${owner.messageId} (${details.join(', ')})`;
+  });
+  return `[${prefix} | shared by: ${refs.join('; ')}]`;
+}
+
+function anchorUserImages(blocks: Json[], envelope: Json): Json[] | null {
+  let imageCount = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i]?.type !== 'image') continue;
+    imageCount++;
+    const prev = i > 0 ? blocks[i - 1] : undefined;
+    if (prev?.type === 'text' && typeof prev.text === 'string' && prev.text.startsWith('[Image ')) return null;
+  }
+  if (!imageCount) return null;
+  const groups = envelopeImageOwners(envelope);
+  if (groups.length !== imageCount) return null;
+  const anchored: Json[] = [];
+  let imageOrdinal = 0;
+  for (const block of blocks) {
+    if (block.type === 'image') {
+      anchored.push({ type: 'text', text: formatImageAnchor(imageOrdinal, groups.length, groups[imageOrdinal]!) });
+      imageOrdinal++;
+    }
+    anchored.push(block);
+  }
+  return anchored;
 }
 
 function textInput(content: unknown): { envelope: Json; textIndex: number; blocks: Json[] } | null {
@@ -124,20 +252,33 @@ export function parseEnvelope(text: string): unknown {
   return null;
 }
 
-/** Keep durable metadata and duplicate recall notices out of provider requests. */
+/** Keep durable metadata and duplicate recall notices out of provider requests, and bind inline images to their source messages. */
 export function modelContextMessages(messages: AgentMessage[]): AgentMessage[] {
   let result = messages;
   messages.forEach((message,index) => {
     if (message.role !== 'user') return;
     const input = textInput(message.content);
-    if (!input || !validMarker(input.envelope.contextBatch)) return;
-    const {contextBatch:_internal,...body} = input.envelope;
-    const original = String(input.blocks[input.textIndex]!.text);
-    const encoded = JSON.stringify(input.envelope);
-    const suffix = original.startsWith(encoded) ? original.slice(encoded.length) : '';
-    const content = [...input.blocks]; content[input.textIndex] = {...content[input.textIndex],text:JSON.stringify(body)+suffix};
-    if (result === messages) result = [...messages];
-    result[index] = {...message,content:content as never};
+    if (!input) return;
+    let content = input.blocks;
+    let changed = false;
+    if (validMarker(input.envelope.contextBatch)) {
+      const {contextBatch:_internal,...body} = input.envelope;
+      const original = String(input.blocks[input.textIndex]!.text);
+      const encoded = JSON.stringify(input.envelope);
+      const suffix = original.startsWith(encoded) ? original.slice(encoded.length) : '';
+      content = [...content];
+      content[input.textIndex] = {...content[input.textIndex],text:JSON.stringify(body)+suffix};
+      changed = true;
+    }
+    const anchored = anchorUserImages(content, input.envelope);
+    if (anchored) {
+      content = anchored;
+      changed = true;
+    }
+    if (changed) {
+      if (result === messages) result = [...messages];
+      result[index] = {...message,content:content as never};
+    }
   });
   const coveredRecalls=new Map<string,string>();
   for(const message of result) {

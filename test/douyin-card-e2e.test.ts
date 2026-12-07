@@ -17,9 +17,12 @@ const media = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom')
 function inputMessages(call: ModelCall): Array<Record<string, unknown>> {
   return (call.body.input ?? call.body.messages ?? []).filter((entry: { role?: string }) => entry.role === 'user')
     .flatMap((entry: { content?: unknown }) => {
-      const value = typeof entry.content === 'string' ? entry.content : Array.isArray(entry.content)
-        ? entry.content.filter((part: { type?: string }) => part.type === 'text' || part.type === 'input_text').map((part: { text?: string }) => part.text ?? '').join('') : '';
-      try { const parsed = JSON.parse(value); return Array.isArray(parsed.messages) ? parsed.messages : []; } catch { return []; }
+      const parts = typeof entry.content === 'string' ? [entry.content] : Array.isArray(entry.content)
+        ? entry.content.filter((part: { type?: string }) => part.type === 'text' || part.type === 'input_text').map((part: { text?: string }) => part.text ?? '') : [];
+      for (const value of parts) {
+        try { const parsed = JSON.parse(value); if (Array.isArray(parsed.messages)) return parsed.messages; } catch {}
+      }
+      return [];
     });
 }
 

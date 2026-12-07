@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {SessionManager} from '@earendil-works/pi-coding-agent';
 import {PiRunner,type PiRunnerOptions} from '../src/pi.js';
-import {prepareContextInput,recoverContextReceipts} from '../src/pi-context.js';
+import {modelContextMessages,prepareContextInput,recoverContextReceipts} from '../src/pi-context.js';
 import {CHECKPOINT_HEADINGS} from '../src/pi-compaction.js';
 import type {ChatContextMessage,ContextCommit,ContextSubmission} from '../src/chat-context-contract.js';
 import type {PendingBatch,RunObservation} from '../src/types.js';
@@ -351,4 +351,120 @@ test('Pi first-round failure with lost path IPC is recovered as history without 
   const call=decodeModelCall('/v1/chat/completions',undefined,f.requests[1]!);assert.deepEqual(call.replyTargetMessageIds,['current']);
   const users=f.requests[1]!.messages.filter((m:any)=>m.role==='user').map((m:any)=>JSON.parse(typeof m.content==='string'?m.content:m.content.find((p:any)=>p.type==='text').text));
   assert.deepEqual(users.map((p:any)=>p.messages.map((m:any)=>m.messageId)),[['failed-target'],['current']]);
+});
+
+test('modelContextMessages interleaves explicit anchors before each inline image and handles shared, special and mismatched cases',()=>{
+  const imgA={type:'image' as const,data:'AAA',mimeType:'image/png'};
+  const imgB={type:'image' as const,data:'BBB',mimeType:'image/jpeg'};
+  const imgC={type:'image' as const,data:'CCC',mimeType:'image/png'};
+  const envelope={
+    messages:[
+      {chatMessageId:'in:bg-1',revision:1,messageId:'bg-1',senderId:'101',senderName:'Example\n"Alice"',time:1,text:'[图片]',replyTo:null,role:'user',origin:'human',
+        assets:[{id:'a1',type:'image',status:'ready',imageIndex:0,path:'/data/workspace/.qq-images/a.png'}],
+        images:[{attachmentId:'a1',status:'ready',imageIndex:0,path:'/data/workspace/.qq-images/a.png'}]},
+      {chatMessageId:'in:bg-sticker',revision:1,messageId:'bg-sticker',senderId:'102',senderName:'Example Bob',time:2,text:'[表情包]',replyTo:null,role:'user',origin:'human',
+        assets:[{id:'a2',type:'image',status:'ready',imageIndex:64,path:'/data/workspace/.qq-images/b.jpg'}],
+        images:[{attachmentId:'a2',status:'ready',imageIndex:64,path:'/data/workspace/.qq-images/b.jpg'}]},
+      {chatMessageId:'in:target-1',revision:1,messageId:'target-1',senderId:'103',senderName:'Example Carol',time:3,text:'[图片]',replyTo:null,role:'user',origin:'human',
+        assets:[
+          {id:'a3',type:'image',status:'ready',imageIndex:0,path:'/data/workspace/.qq-images/b.jpg'},
+          {id:'a4',type:'image',status:'ready',imageIndex:1,path:'/data/workspace/.qq-images/c.png'},
+        ],
+        images:[
+          {attachmentId:'a3',status:'ready',imageIndex:0,path:'/data/workspace/.qq-images/b.jpg'},
+          {attachmentId:'a4',status:'ready',imageIndex:1,path:'/data/workspace/.qq-images/c.png'},
+        ]},
+    ],
+    contextBatch:{batchId:'b1',conversationId:'c1',versions:[],entries:[]},
+    replyTargetMessageIds:['target-1'],
+  };
+  const raw=[{role:'user' as const,timestamp:1,content:[{type:'text' as const,text:JSON.stringify(envelope)},imgA,imgB,imgC]}];
+  const transformed=modelContextMessages(raw);
+  const content=(transformed[0] as any).content as Array<{type:string;text?:string;data?:string}>;
+  assert.equal(content.length,7);
+  assert.equal('contextBatch' in JSON.parse(content[0]!.text!),false);
+  assert.equal(content[1]!.text,'[Image 1/3 | messageId=bg-1 | sender="Example \\"Alice\\"" | index=0 | background]');
+  assert.equal(content[2]!.data,'AAA');
+  assert.equal(content[3]!.text,'[Image 2/3 | shared by: messageId=bg-sticker (sender="Example Bob", index=64, kind=sticker, background); messageId=target-1 (sender="Example Carol", index=0, replyTarget=true)]');
+  assert.equal(content[4]!.data,'BBB');
+  assert.equal(content[5]!.text,'[Image 3/3 | messageId=target-1 | sender="Example Carol" | index=1 | replyTarget=true]');
+  assert.equal(content[6]!.data,'CCC');
+  // Idempotent when called again.
+  assert.deepEqual(modelContextMessages(transformed),transformed);
+  // Fail-safe when image count mismatches envelope paths.
+  const mismatched=[{role:'user' as const,timestamp:1,content:[{type:'text' as const,text:JSON.stringify(envelope)},imgA]}];
+  const safe=modelContextMessages(mismatched);
+  const safeContent=(safe[0] as any).content as Array<{type:string;text?:string}>;
+  assert.equal(safeContent.length,2,'Mismatched counts must not attach misaligned image labels.');
+});
+
+test('Pi anchors multi-image background and reply-target batches on both provider APIs without altering persisted session',async t=>{
+  const pngTwo='iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGPUaLrEwMDAxAAGUAoAG94BgqFCKSEAAAAASUVORK5CYII=';
+  for(const api of ['openai-completions','openai-responses'] as const) await t.test(api,async()=>{
+    const f=await fixture(t,{api});
+    const pathOne=join(f.workspace,'bg-one.png'),pathTwo=join(f.workspace,'target-two.png');
+    await writeFile(pathOne,Buffer.from(pngBase64,'base64'));
+    await writeFile(pathTwo,Buffer.from(pngTwo,'base64'));
+    const bg={...message('bg-img'),senderId:'2001',senderName:'Earlier Sender',text:'[图片]',
+      assets:[{id:'bg-asset',type:'image' as const,status:'ready' as const,imageIndex:0,path:pathOne}]};
+    const remark={...message('middle-text'),senderId:'2002',senderName:'Later Sender',text:'Related to the earlier picture'};
+    const target={...message('target-img'),senderId:'2002',senderName:'Later Sender',text:'[图片]',
+      assets:[{id:'target-asset',type:'image' as const,status:'ready' as const,imageIndex:0,path:pathTwo}]};
+    const batch:PendingBatch={
+      throughSeq:3,replyAllowed:true,replies:null,nextReplyIndex:0,
+      context:submission('multi-img-batch',[bg,remark,target]),
+      messages:[
+        {seq:1,messageId:'bg-img',senderId:'2001',senderName:'Earlier Sender',time:1,text:'[图片]',replyTo:null,trigger:false,rawJson:'{}'},
+        {seq:2,messageId:'middle-text',senderId:'2002',senderName:'Later Sender',time:2,text:'Related to the earlier picture',replyTo:null,trigger:false,rawJson:'{}'},
+        {seq:3,messageId:'target-img',senderId:'2002',senderName:'Later Sender',time:3,text:'[图片]',replyTo:null,trigger:true,rawJson:'{}'},
+      ],
+    };
+    await f.run(batch);
+    const wire=f.requests[0]!;
+    const entries=wire.input??wire.messages;
+    const user=entries.findLast((item:any)=>item.role==='user');
+    const parts=user.content as Array<Record<string,any>>;
+    assert.equal(parts.length,5,'Envelope plus two anchor-image pairs.');
+    const textType=api==='openai-responses'?'input_text':'text';
+    const imageType=api==='openai-responses'?'input_image':'image_url';
+    assert.equal(parts[0]!.type,textType);
+    assert.equal(parts[1]!.type,textType);
+    assert.equal(parts[1]!.text,'[Image 1/2 | messageId=bg-img | sender="Earlier Sender" | index=0 | background]');
+    assert.equal(parts[2]!.type,imageType);
+    assert.equal(parts[3]!.type,textType);
+    assert.equal(parts[3]!.text,'[Image 2/2 | messageId=target-img | sender="Later Sender" | index=0 | replyTarget=true]');
+    assert.equal(parts[4]!.type,imageType);
+    const urlOf=(part:any)=>typeof part.image_url==='string'?part.image_url:part.image_url?.url;
+    assert.equal(urlOf(parts[2]),`data:image/png;base64,${pngBase64}`);
+    assert.equal(urlOf(parts[4]),`data:image/png;base64,${pngTwo}`);
+    // Persisted JSONL remains clean without synthetic anchor blocks.
+    const saved=(await readFile(f.session!,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const storedUser=saved.find((entry:any)=>entry.type==='message'&&entry.message.role==='user').message;
+    assert.equal(storedUser.content.filter((part:any)=>part.type==='text').length,1);
+    assert.equal(storedUser.content.filter((part:any)=>part.type==='image').length,2);
+  });
+});
+
+test('Pi labels only the ready background image when the reply target image is unavailable',async t=>{
+  const f=await fixture(t);
+  const pathBg=join(f.workspace,'bg-ready.png');
+  await writeFile(pathBg,Buffer.from(pngBase64,'base64'));
+  const bg={...message('bg-img'),senderName:'Background Sender',text:'[图片]',
+    assets:[{id:'bg-asset',type:'image' as const,status:'ready' as const,imageIndex:0,path:pathBg}]};
+  const target={...message('target-img'),senderName:'Target Sender',text:'[图片]',
+    assets:[{id:'target-asset',type:'image' as const,status:'failed' as const,imageIndex:0,error:'Image unavailable'}]};
+  const batch:PendingBatch={
+    throughSeq:2,replyAllowed:true,replies:null,nextReplyIndex:0,
+    context:submission('target-failed-batch',[bg,target]),
+    messages:[
+      {seq:1,messageId:'bg-img',senderId:'2001',senderName:'Background Sender',time:1,text:'[图片]',replyTo:null,trigger:false,rawJson:'{}'},
+      {seq:2,messageId:'target-img',senderId:'2002',senderName:'Target Sender',time:2,text:'[图片]',replyTo:null,trigger:true,rawJson:'{}'},
+    ],
+  };
+  await f.run(batch);
+  const user=f.requests[0]!.messages.findLast((item:any)=>item.role==='user');
+  const parts=user.content as Array<Record<string,any>>;
+  assert.equal(parts.length,3);
+  assert.equal(parts[1]!.text,'[Image 1/1 | messageId=bg-img | sender="Background Sender" | index=0 | background]');
+  assert.equal(parts[2]!.type,'image_url');
 });

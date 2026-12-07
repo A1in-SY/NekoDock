@@ -100,19 +100,23 @@ export function inspectionSections(system: string, base: string, persona: string
 function envelopeImageAssets(input: Record<string, unknown> | undefined): Array<{ path?: string; mediaId?: string }> {
   if (!input) return [];
   const rawMessages = Array.isArray(input.messages) ? input.messages : [];
+  const seen = new Set<string>();
   const result: Array<{ path?: string; mediaId?: string }> = [];
   for (const raw of rawMessages) {
     if (!raw || typeof raw !== 'object') continue;
     const message = raw as Record<string, unknown>;
+    const assets = Array.isArray(message.assets) ? message.assets : [];
     const images = Array.isArray(message.images) ? message.images : [];
-    for (const img of images) {
+    for (const img of [...assets, ...images]) {
       if (!img || typeof img !== 'object') continue;
       const entry = img as Record<string, unknown>;
-      if (typeof entry.path === 'string' && (!entry.status || entry.status === 'ready')) {
-        result.push({
-          path: entry.path,
-          ...(typeof entry.attachmentId === 'string' ? { mediaId: entry.attachmentId } : {}),
-        });
+      if ('type' in entry && entry.type !== 'image') continue;
+      if (entry.modelInput === false) continue;
+      if (typeof entry.path === 'string' && (!entry.status || entry.status === 'ready') && !seen.has(entry.path)) {
+        seen.add(entry.path);
+        const mediaId = typeof entry.attachmentId === 'string' ? entry.attachmentId
+          : typeof entry.id === 'string' ? entry.id : undefined;
+        result.push({ path: entry.path, ...(mediaId ? { mediaId } : {}) });
       }
     }
   }
