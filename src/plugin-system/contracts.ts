@@ -13,7 +13,6 @@ export interface PluginManifest {
   capabilities?: Array<'commands' | 'content-enrichment' | 'video-download' | 'forward-inspection'>;
   resourceTypes: Array<'video' | 'article' | 'post' | 'live' | 'game'>; commands: PluginCommand[]; description?: string;
   configSchema?: { type:'object'; properties:Record<string,{type:'boolean'|'integer'|'string';title:string;description?:string;minimum?:number;maximum?:number;default?:unknown;secret?:boolean;enum?:string[];enumLabels?:string[];group?:string;parent?:string}> };
-  fields?: Array<{key:string;label:string;type:'boolean'|'number'|'string'|'secret'|'select';description?:string;min?:number;max?:number;default?:unknown;options?:Array<{value:string;label:string}>;group?:string;parent?:string;visibleWhen?:{key:string;value:unknown}}>;
 }
 export type PublicPluginDefinition = PluginManifest;
 export interface PluginResource { kind: string; id: string; url: string; title?: string; part?: number; }
@@ -63,7 +62,7 @@ export interface PluginJobView {
   deliveries: Array<{ kind: 'reply' | 'video' | 'image' | 'notification'; status: 'pending' | 'sending' | 'acknowledged' | 'failed' | 'unconfirmed'; messageId?: string; code?: string }>;
 }
 export interface ForwardInspectionView {
-  messageCount: number; imageMessageCount: number; imageCount: number; ratioPercent: number;
+  messageCount: number; imageMessageCount: number; imageCount: number;
   sampledCount: number; checkedCount: number; structuralComplete: boolean;
   outcome: 'pending' | 'detected' | 'not_detected' | 'unknown' | 'skipped';
   scores?: Array<{sourceKey: string; score: number}>; reason?: string;
@@ -71,11 +70,10 @@ export interface ForwardInspectionView {
   requestCount?: number; cacheHits?: number; preparedCacheHits?: number;
 }
 export interface PluginInstanceView {
-  id: PluginId; pluginId: PluginId; enabled: boolean; revision: number;
+  id: PluginId; enabled: boolean; revision: number;
   config: PluginSettings; configuredSecrets: Record<string,boolean>; manifest: PluginManifest;
-  settings: PluginSettings; cookieConfigured:boolean; jobs: PluginJobView[];
+  jobs: PluginJobView[];
 }
-export interface PluginConfiguration { pluginId: PluginId; enabled: boolean; revision: number; settings: PluginSettings; cookieConfigured?: boolean; manifest: PluginManifest; }
 export interface PluginResult {
   id: string; pluginId: PluginId; sourceMessageId: string; conversationId: string; revision: number; sourceRevision?: number;
   kind: 'enrichment' | 'reply' | 'video' | 'image'; content?: PluginContent; contents?:PluginContent[]; text?: string; assetId?: string;
@@ -97,7 +95,7 @@ export interface PluginExecution {
 }
 export interface PluginRunnerDefinition { execute(job: PluginRunnerJob, workspace: string, signal: AbortSignal): Promise<PluginExecution>; }
 export class PluginExecutionError extends Error { constructor(readonly code: string, readonly retryable = false) { super(code); } }
-export interface PluginJobPolicy { timeoutSeconds: number; waitSeconds: number; maxAssetBytes: number; cacheMaxBytes: number; cacheHours: number; }
+export interface PluginJobPolicy { timeoutSeconds: number; maxAssetBytes: number; waitSeconds?: number; cacheMaxBytes?: number; cacheHours?: number; }
 export interface ControlPluginDefinition { kind: 'control'; manifest: PluginManifest; command(event: unknown): PluginDispatch | undefined; }
 export interface PluginCommandExecution {
   text: string; summary: string; details: Array<{ label: string; value: string }>;

@@ -16,7 +16,7 @@ const id = '1000000000000000001', url = `https://www.douyin.com/video/${id}`;
 const secondId = '1000000000000000002';
 const manifest: PluginManifest = { id: 'douyin', name: '抖音增强', version: '1.0.0', apiVersion: 1, required: false, resourceTypes: ['video'], commands: [] };
 const mp4 = Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.alloc(40)]);
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1cAAAAASUVORK5CYII=','base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
 const item = (patch: Record<string,any> = {}): Record<string,any> => ({ aweme_id: id, aweme_type: 0, desc: 'Synthetic caption #topic', create_time: 1700000000,
   author: { uid: '12345', nickname: 'Synthetic author' }, video: { duration: 12000, width: 720, height: 1280,
     play_addr: { uri: 'synthetic_video', url_list: [`https://aweme.snssdk.com/aweme/v1/playwm/?video_id=synthetic_video&ratio=720p`] },
@@ -42,7 +42,7 @@ async function fixture(t: TestContext, options: { share?: (count: number) => Res
     if (target.hostname.endsWith('.douyinpic.com')) return new Response(png,{ headers: { 'content-type': 'image/png' } });
     media++; return options.media?.(target,media) ?? new Response(mp4,{ headers: { 'content-type': 'video/mp4', 'content-length': String(mp4.length) } });
   };
-  const run: DouyinTools['run'] = options.run ?? (async (_command,args) => args.includes('-show_format') ? probe() : JSON.stringify({ streams: [{ codec_type: 'video', width: 1, height: 1 }] }));
+  const run: DouyinTools['run'] = options.run ?? (async () => probe());
   const job = (operation: PluginRunnerJob['operation'] = 'resolve', config: Record<string,unknown> = {}): PluginRunnerJob => ({
     id: 'synthetic-job', lease: 'synthetic-lease', botId: 'synthetic-bot', pluginId: 'douyin', operation, resource: normalizeDouyinResource(url)!,
     networkProxy: options.proxy ?? defaultNetworkProxy(), config, expiresAt: Date.now() + 120000,
@@ -63,21 +63,22 @@ test('Douyin recognition extracts shared text and card URLs while retaining nume
   for (const input of ['https://douyin.com.evil.example/video/'+id,'https://user@www.douyin.com/video/'+id,'https://www.douyin.com:444/video/'+id,
     'file:///video/'+id,'https://127.0.0.1/video/'+id,'https://live.douyin.com/1234']) assert.equal(normalizeDouyinResource(input),null);
   assert.equal(normalizeDouyinResource(`https://www.douyin.com/note/${id}`)?.kind,'note');
+  assert.deepEqual(douyinResources({ message: [{ type: 'text', data: { text: `https://www.douyin.com/note/${id} https://www.douyin.com/slides/${id}` } }] }),[]);
 });
 
-test('Douyin configuration is independent, bounded and matches the two enabled behaviors', () => {
-  assert.equal(validateDouyinConfig({}).enhance,true); assert.equal(validateDouyinConfig({}).autoVideo,true);
-  assert.equal(validateDouyinConfig({ maxResolution: 540 }).maxResolution,540);
-  for (const input of [{ enhance: 1 },{ autoVideo: 'true' },{ unknown: true },{ maxMiB: 0 },{ maxDurationSeconds: NaN },{ timeoutSeconds: 601 },{ maxResolution: 2000 }]) assert.throws(() => validateDouyinConfig(input));
+test('Douyin configuration is independent, bounded and matches the enabled behaviors', () => {
+  assert.equal(validateDouyinConfig({}).videoEnhance,true); assert.equal(validateDouyinConfig({}).videoAutoSend,false);
+  assert.equal(validateDouyinConfig({ videoMaxResolution: 540 }).videoMaxResolution,540);
+  for (const input of [{ videoEnhance: 1 },{ videoAutoSend: 'true' },{ unknown: true },{ videoMaxMiB: 0 },{ videoMaxDurationSeconds: NaN },{ timeoutSeconds: 601 },{ videoMaxResolution: 2000 }]) assert.throws(() => validateDouyinConfig(input));
   const plugin = createPlugin(manifest), content = parseDouyinInfo(router(),id).content, resource = normalizeDouyinResource(url)!;
   assert.equal(plugin.command({ message: '/douyin download' }),undefined);
-  const next = plugin.afterResolve('share',resource,DOUYIN_DEFAULTS,content);
-  assert.equal(next.provideContext,true); assert.equal(next.download?.id,`video:${id}`); assert.equal(next.prepare?.mode,'none');
-  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS,autoVideo: false },content).download,undefined);
-  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS,enhance: false },content).provideContext,false);
-  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS,enhance: false },content).prepare,undefined);
-  assert.equal(plugin.afterResolve('share',resource,DOUYIN_DEFAULTS,{ ...content,durationSeconds: undefined }).download,undefined);
-  assert.equal(plugin.afterResolve('share',resource,DOUYIN_DEFAULTS,{ ...content,durationSeconds: 301 }).download,undefined);
+  const next = plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS, videoAutoSend: true },content);
+  assert.equal(next.provideContext,true); assert.equal(next.download?.id,`video:${id}`); assert.equal(next.prepare,undefined);
+  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS,videoAutoSend: false },content).download,undefined);
+  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS,videoEnhance: false },content).provideContext,false);
+  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS,videoEnhance: false },content).prepare,undefined);
+  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS, videoAutoSend: true },{ ...content,durationSeconds: undefined }).download,undefined);
+  assert.equal(plugin.afterResolve('share',resource,{ ...DOUYIN_DEFAULTS, videoAutoSend: true },{ ...content,durationSeconds: 301 }).download,undefined);
 });
 
 test('SSR parsing requires an exact work ID and never evaluates JavaScript or treats galleries as videos', () => {
@@ -259,18 +260,12 @@ test('oversized, partial, HTML and unsupported-codec responses never become vide
     { run: async () => probe(720,1280,'hevc'),expected: 'DOUYIN_MEDIA_FORMAT_UNSUPPORTED' },
   ]) {
     const f = await fixture(t,options);
-    await assert.rejects(f.execute({ ...f.job('download',{ maxMiB: 1 }),content: parseDouyinInfo(router(),id).content }),code(options.expected));
+    await assert.rejects(f.execute({ ...f.job('download',{ videoMaxMiB: 1 }),content: parseDouyinInfo(router(),id).content }),code(options.expected));
     assert.ok(f.counts().media <= 3); assert.deepEqual(await readdir(f.root),[]);
   }
 });
 
-test('prepare stores a bounded cover asset separately and preserves text if its source fails', async t => {
+test('prepare rejects non-card presentation modes', async t => {
   const f = await fixture(t), content = parseDouyinInfo(router(),id).content;
-  const result = await f.execute({ ...f.job('prepare'),content,presentation: { mode: 'none',provideContext: true },imageMaxBytes: 1024 });
-  assert.equal(result.outputs,undefined); assert.equal(result.files?.[0]?.role,'cover'); assert.equal(result.files?.[0]?.key,'cover');
-  assert.deepEqual(await readFile(result.files![0]!.path),png);
-  assert.equal(result.content?.blocks?.find(block => block.type === 'image')?.image.status,'ready');
-  assert.doesNotMatch(JSON.stringify(result.content),/x-signature|x-expires/); await result.cleanup();
-  const failed = await fixture(t), fallback = await failed.execute({ ...failed.job('prepare'),content,presentation: { mode: 'none',provideContext: true },imageMaxBytes: 1 });
-  assert.equal(fallback.content?.retrieval.status,'partial'); assert.equal(fallback.files?.length,0); assert.equal(fallback.content?.description,content.description); await fallback.cleanup();
+  await assert.rejects(f.execute({ ...f.job('prepare'),content,presentation: { mode: 'none',provideContext: true },imageMaxBytes: 1024 }),code('DOUYIN_PRESENTATION_INVALID'));
 });

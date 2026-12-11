@@ -173,11 +173,14 @@ export function parseXiaohongshuNote(html: string, resource: XiaohongshuResource
   const images = Array.isArray(raw.imageList) ? raw.imageList.slice(0, MAX_IMAGES).map(imageUrl) : [];
   const noteCover = imageUrl(raw.cover);
   if (!noteTitle && !noteDescription && !noteCover && !images.some(Boolean) && !media.videoCandidates.length) return fail('RESPONSE_INVALID');
-  const description = noteDescription ?? string(scopedMeta.get('og:description'), 12001);
-  const title = noteTitle ?? string(scopedMeta.get('og:title'), 500) ?? string(description, 500)
+  const cleanDesc = (value: string | undefined) => value?.replace(/#([^#\n]+?)\[话题\]#/gu, '#$1').trim() || undefined;
+  const cleanOgTitle = (value: string | undefined) => value?.replace(/\s*[-–—|]\s*小红书\s*$/u, '').trim() || undefined;
+  const description = cleanDesc(noteDescription ?? string(scopedMeta.get('og:description'), 12001));
+  const title = noteTitle ?? cleanOgTitle(string(scopedMeta.get('og:title'), 500)) ?? string(description, 500)
     ?? (kind === 'video' ? '小红书视频' : '小红书图文');
   const author = string(user.nickname ?? user.nickName, 500);
-  const authorId = typeof user.userId === 'string' && /^[\da-f]{24}$/iu.test(user.userId) ? user.userId : undefined;
+  const rawUserId = user.userId ?? user.userid ?? user.user_id;
+  const authorId = typeof rawUserId === 'string' && /^[\da-f]{24}$/iu.test(rawUserId) ? rawUserId : undefined;
   const avatar = xiaohongshuMediaUrl(user.avatar) ?? xiaohongshuMediaUrl(user.image);
   const timestamp = positiveInteger(raw.time);
   const cover = noteCover ?? xiaohongshuMediaUrl(scopedMeta.get('og:image'));

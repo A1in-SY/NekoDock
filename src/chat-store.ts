@@ -176,11 +176,11 @@ export class ChatStore {
     let text=row.text;
     const platformLabel=new Map([['bilibili','哔哩哔哩'],['heybox','小黑盒'],['douyin','抖音'],['xiaohongshu','小红书']]).get(pluginId);
     if(platformLabel&&contents.some(item=>item&&typeof item==='object'&&(item as {platform?:unknown}).platform===pluginId)&&
-      (text.startsWith('[JSON ')&&text.endsWith(']')||new RegExp(`^\\[${platformLabel}(?:视频|动态|直播|游戏|图文)?分享\\]$`,'u').test(text))) {
+      (text.startsWith('[JSON ')&&text.endsWith(']')||new RegExp(`^\\[${platformLabel}(?:视频|动态|直播|游戏|帖子|图文)?分享\\]$`,'u').test(text))) {
       try {
         if(text.startsWith('[JSON '))JSON.parse(text.slice(6,-1));
         const kinds=new Set(contents.map(item=>(item as {type?:unknown})?.type));
-        const kind=kinds.size===1?({video:'视频',post:pluginId==='xiaohongshu'?'图文':'动态',live:'直播',game:'游戏'} as Record<string,string>)[String([...kinds][0])]??'':'';
+        const kind=kinds.size===1?({video:'视频',post:pluginId==='xiaohongshu'?'图文':pluginId==='heybox'?'帖子':'动态',live:'直播',game:'游戏'} as Record<string,string>)[String([...kinds][0])]??'':'';
         text=`[${platformLabel}${kind}分享]`;
       }catch{/* Mixed text and malformed cards retain their original presentation. */}
     }

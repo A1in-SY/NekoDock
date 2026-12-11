@@ -15,15 +15,15 @@ const resource = normalizeBilibiliResource('https://www.bilibili.com/video/BV123
 const plugin = contentPlugin('bilibili');
 const coverUrl = 'https://i0.hdslb.com/bfs/archive/synthetic-cover.jpg';
 const signal = () => new AbortController().signal;
-const disabled = () => ({ ...BILIBILI_DEFAULTS, enhance: false, autoVideo: false,
-  dynamicEnhance: false, dynamicDisplay: 'off' as const, liveEnhance: false, liveDisplay: 'off' as const });
+const disabled = () => ({ ...BILIBILI_DEFAULTS, videoEnhance: false, videoAutoSend: false, videoDisplay: 'off' as const,
+  postEnhance: false, postDisplay: 'off' as const, liveEnhance: false, liveDisplay: 'off' as const });
 const content = (): PluginContent => ({ type: 'video', platform: 'bilibili', resourceId: resource.id, url: resource.url,
   title: 'Synthetic video', author: 'Synthetic author', durationSeconds: 222, description: 'Synthetic description.',
   publishedAt: 1700000000, part: 1, coverUrl, blocks: [{ type: 'image', image: {
     id: `${resource.id}:cover`, url: coverUrl, role: 'cover', status: 'pending',
   } }], retrieval: { status: 'ready' } });
 const job = (): PluginRunnerJob => ({ id: 'synthetic-video-job', lease: 'synthetic-lease', botId: 'synthetic-bot',
-  pluginId: 'bilibili', operation: 'resolve', resource, command: 'share', config: { ...disabled(), videoDisplay: 'card', subtitles: false },
+  pluginId: 'bilibili', operation: 'resolve', resource, command: 'share', config: { ...disabled(), videoDisplay: 'card', videoSubtitles: false },
   networkProxy: { enabled: false, url: '', noProxy: '', forTools: true }, expiresAt: Date.now() + 60000 });
 async function directory(t: { after(fn: () => Promise<void>): void }) {
   const root = await mkdtemp(join(tmpdir(), 'nekodock-video-card-core-'));
@@ -47,25 +47,25 @@ test('video-card-only configuration processes direct and unresolved short shares
 });
 
 test('video cards, contextual enrichment and video download have independent policies', () => {
-  for (const enhance of [false, true]) for (const autoVideo of [false, true]) {
-    const next = plugin.afterResolve('share', resource, { ...BILIBILI_DEFAULTS, enhance, autoVideo, videoDisplay: 'card' }, content());
-    assert.equal(next.provideContext, enhance);
-    assert.deepEqual(next.prepare, { mode: 'card', provideContext: enhance });
-    assert.equal(Boolean(next.download), autoVideo);
+  for (const videoEnhance of [false, true]) for (const videoAutoSend of [false, true]) {
+    const next = plugin.afterResolve('share', resource, { ...BILIBILI_DEFAULTS, videoEnhance, videoAutoSend, videoDisplay: 'card' }, content());
+    assert.equal(next.provideContext, videoEnhance);
+    assert.deepEqual(next.prepare, { mode: 'card', provideContext: videoEnhance });
+    assert.equal(Boolean(next.download), videoAutoSend);
     assert.equal(next.replyText, undefined);
   }
   assert.equal(plugin.afterResolve('share', resource, { ...BILIBILI_DEFAULTS, videoDisplay: 'off' }, content()).prepare, undefined);
 });
 
 test('unavailable or excessive duration suppresses download while retaining the automatic card', () => {
-  for (const durationSeconds of [undefined, BILIBILI_DEFAULTS.maxDurationSeconds + 1]) {
-    const next = plugin.afterResolve('share', resource, { ...BILIBILI_DEFAULTS, autoVideo: true, videoDisplay: 'card' }, { ...content(), durationSeconds });
+  for (const durationSeconds of [undefined, BILIBILI_DEFAULTS.videoMaxDurationSeconds + 1]) {
+    const next = plugin.afterResolve('share', resource, { ...BILIBILI_DEFAULTS, videoAutoSend: true, videoDisplay: 'card' }, { ...content(), durationSeconds });
     assert.equal(next.download, undefined); assert.equal(next.prepare?.mode, 'card');
   }
 });
 
 test('explicit video info and download commands do not add automatic cards', () => {
-  const settings = { ...BILIBILI_DEFAULTS, enhance: false, autoVideo: true, videoDisplay: 'card' };
+  const settings = { ...BILIBILI_DEFAULTS, videoEnhance: false, videoAutoSend: true, videoDisplay: 'card' };
   const info = plugin.afterResolve('info', resource, settings, content());
   assert.match(info.replyText ?? '', /Synthetic video/u); assert.equal(info.provideContext, true);
   assert.equal(info.prepare, undefined); assert.equal(info.download, undefined);
@@ -140,6 +140,16 @@ test('a requested video part survives an extractor webpage URL without its part 
     assert.equal(result.content?.blocks?.[0]?.type, 'image');
     const block = result.content?.blocks?.[0]; assert.ok(block?.type === 'image'); assert.equal(block.image.id, `${second.id}:cover`);
   } finally { await result.cleanup(); }
+});
+
+test('placeholder hyphen descriptions are omitted from video metadata', async t => {
+  const root = await directory(t);
+  const result = await executeBilibiliJob(job(), root, signal(), {
+    fetch: async () => assert.fail('Unexpected network'),
+    run: async () => JSON.stringify({ title: 'No real description', description: '-', thumbnail: coverUrl }),
+  });
+  try { assert.equal(result.content?.description, undefined); }
+  finally { await result.cleanup(); }
 });
 
 test('invalid or absent thumbnails do not create a cover asset', async t => {

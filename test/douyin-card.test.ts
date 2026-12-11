@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import test, { type TestContext } from 'node:test';
+import sharp from 'sharp';
 import { defaultNetworkProxy } from '../src/network.js';
 import { pluginSourceImageIds } from '../src/plugin-images.js';
 import { renderLimited } from '../src/plugin-render.js';
@@ -16,7 +17,7 @@ import { normalizeDouyinResource } from '../src/plugins/douyin/recognize.js';
 import { executeDouyinJob, type DouyinTools } from '../src/plugins/douyin/runner.js';
 
 const id = '1000000000000000001', resource = normalizeDouyinResource(`https://www.douyin.com/video/${id}`)!;
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1cAAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const cover = 'https://p1.douyinpic.com/cover.png?x-signature=synthetic-cover';
 const avatar = 'https://p3.douyinpic.com/avatar.png?x-signature=synthetic-avatar';
 const item = (): Record<string, any> => ({ aweme_id: id, aweme_type: 0, desc: 'Synthetic caption #topic', create_time: 1700000000,
@@ -71,19 +72,18 @@ test('old Douyin settings acquire a disabled display mode and unsupported values
 });
 
 test('automatic cards independently process direct and short shares without enrichment or video downloads', () => {
-  const disabled = { ...DOUYIN_DEFAULTS, enhance: false, autoVideo: false };
+  const disabled = { ...DOUYIN_DEFAULTS, videoEnhance: false, videoAutoSend: false };
   assert.equal(plugin.shouldProcess(disabled, resource), false);
   for (const source of [resource, normalizeDouyinResource('https://v.douyin.com/Synthetic/')!]) {
     assert.equal(plugin.shouldProcess({ ...disabled, videoDisplay: 'card' }, source), true);
   }
-  for (const enhance of [false, true]) for (const autoVideo of [false, true]) for (const videoDisplay of ['off', 'card']) {
-    const next = plugin.afterResolve('share', resource, { ...DOUYIN_DEFAULTS, enhance, autoVideo, videoDisplay }, content());
-    assert.equal(next.provideContext, enhance); assert.equal(Boolean(next.download), autoVideo);
-    assert.deepEqual(next.prepare, videoDisplay === 'card' ? { mode: 'card', provideContext: enhance }
-      : enhance ? { mode: 'none', provideContext: true } : undefined);
+  for (const videoEnhance of [false, true]) for (const videoAutoSend of [false, true]) for (const videoDisplay of ['off', 'card']) {
+    const next = plugin.afterResolve('share', resource, { ...DOUYIN_DEFAULTS, videoEnhance, videoAutoSend, videoDisplay }, content());
+    assert.equal(next.provideContext, videoEnhance); assert.equal(Boolean(next.download), videoAutoSend);
+    assert.deepEqual(next.prepare, videoDisplay === 'card' ? { mode: 'card', provideContext: videoEnhance } : undefined);
   }
   for (const durationSeconds of [undefined, 0, 301]) {
-    const next = plugin.afterResolve('share', resource, { ...DOUYIN_DEFAULTS, videoDisplay: 'card' }, { ...content(), durationSeconds });
+    const next = plugin.afterResolve('share', resource, { ...DOUYIN_DEFAULTS, videoAutoSend: true, videoDisplay: 'card' }, { ...content(), durationSeconds });
     assert.equal(next.download, undefined); assert.equal(next.prepare?.mode, 'card');
   }
 });
@@ -165,8 +165,12 @@ test('invalid render results produce one bounded text fallback with no standalon
 });
 
 test('image byte and pixel limits retain partial text and do not expose unvalidated source files', async t => {
-  for (const options of [{ inspect: () => JSON.stringify({ width: 5000, height: 5000 }) }, { inspect: () => JSON.stringify({ width: -1, height: 1 }) },
-    { media: () => new Response(Buffer.alloc(8 * 1024 * 1024 + 1)) }]) {
+  const oversizedPixels = await sharp({ create: { width: 5000, height: 5000, channels: 3, background: { r: 0, g: 0, b: 0 } } }).png().toBuffer();
+  for (const options of [
+    { media: () => new Response(new Uint8Array(oversizedPixels)) },
+    { media: () => new Response(Buffer.from('not-an-image')) },
+    { media: () => new Response(Buffer.alloc(8 * 1024 * 1024 + 1)) },
+  ]) {
     const f = await fixture(t, options), result = await f.execute();
     try {
       assert.equal(result.files?.length, 1); assert.equal(result.files?.[0]?.role, 'presentation');

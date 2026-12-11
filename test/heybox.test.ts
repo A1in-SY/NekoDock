@@ -98,7 +98,7 @@ test('game metadata preserves platform and coupon price meanings without assumin
   assert.equal(content.game?.prices?.[0]?.currency, undefined);
   const epic = parseGameDetail({ ...detail(), appid: 900001, steam_appid: 900001, platf: 'epic' }, normalizeHeyboxResource('https://www.xiaoheihe.cn/app/topic/game/pc/900001')!);
   assert.equal(epic.game?.platform, 'epic'); assert.equal(epic.game?.platformName, 'Epic'); assert.equal(epic.game?.platforms?.find(p => p.id === 'steam')?.appId, '101');
-  assert.match(contentText(content), /小黑盒记录史低 30/u); assert.match(contentText(content), /UTC\+8/u);
+  assert.match(contentText(content), /史低 30/u); assert.match(contentText(content), /UTC\+8/u);
 });
 
 test('missing optional metadata stays absent and validated content cannot switch platforms or IDs', () => {
@@ -111,23 +111,23 @@ test('missing optional metadata stays absent and validated content cannot switch
 
 test('enhancement and automatic card settings are independent and enforce bounded policy', () => {
   const plugin = createPlugin({ id: 'heybox', name: 'Synthetic', required: false } as PluginManifest), content = parseGameDetail(detail(), source());
-  assert.deepEqual(plugin.afterResolve('share', source(), { ...HEYBOX_DEFAULTS, enhance: false }, content), { provideContext: false, prepare: { mode: 'card', provideContext: false } });
-  assert.deepEqual(plugin.afterResolve('share', source(), { ...HEYBOX_DEFAULTS, autoCard: false }, content), { provideContext: true });
-  assert.equal(plugin.shouldProcess({ ...HEYBOX_DEFAULTS, enhance: false, autoCard: false }, source()), false);
-  assert.throws(() => validateHeyboxConfig({ maxMiB: 100 })); assert.throws(() => validateHeyboxConfig({ cookie: 'sensitive\nvalue' })); assert.throws(() => validateHeyboxConfig({ unexpected: true }));
+  assert.deepEqual(plugin.afterResolve('share', source(), { ...HEYBOX_DEFAULTS, gameEnhance: false, gameDisplay: 'card' }, content), { provideContext: false, prepare: { mode: 'card', provideContext: false } });
+  assert.deepEqual(plugin.afterResolve('share', source(), { ...HEYBOX_DEFAULTS, gameDisplay: 'off' }, content), { provideContext: true });
+  assert.equal(plugin.shouldProcess({ ...HEYBOX_DEFAULTS, gameEnhance: false, gameDisplay: 'off' }, source()), false);
+  assert.throws(() => validateHeyboxConfig({ timeoutSeconds: 999 })); assert.throws(() => validateHeyboxConfig({ cookie: 'sensitive\nvalue' })); assert.throws(() => validateHeyboxConfig({ unexpected: true }));
   assert.deepEqual(plugin.command({ message: '/heybox' }), undefined);
 });
 
 const rendering: HeyboxRun = async (_command, args, options) => {
   if (args[1] === 'inspect') return JSON.stringify({ width: 1, height: 1 });
-  await writeFile(join(options.cwd, 'card.png'), png); return JSON.stringify({ file: 'card.png' });
+  await writeFile(join(options.cwd, 'card-0.png'), png); return JSON.stringify({ files: ['card-0.png'], truncated: false });
 };
 test('preparation snapshots a checked cover and publishes one presentation card with cleanup', async t => {
   const root = await directory(t), input = job('prepare'); input.content = parseGameDetail(detail(), source()); input.presentation = { mode: 'card', provideContext: true };
   const seen: string[] = [];
   const result = await executeHeyboxJob(input, root, signal(), { fetch: async input => { seen.push(String(input)); return new Response(png); }, run: rendering });
   assert.equal(seen.length, 1); assert.equal(result.content?.blocks?.[0]?.type, 'image');
-  assert.deepEqual(result.outputs, [{ kind: 'image', assetKey: 'card', assetRole: 'presentation' }]);
+  assert.deepEqual(result.outputs, [{ kind: 'image', assetKey: 'card-0', assetRole: 'presentation' }]);
   assert.deepEqual(result.files?.map(file => file.role), ['cover', 'presentation']);
   const path = result.files![1]!.path; await result.cleanup(); await assert.rejects(stat(path), { code: 'ENOENT' });
 });
@@ -157,8 +157,8 @@ const pillow = spawnSync('python3', ['-c', 'import PIL'], { stdio: 'ignore' }).s
 test('actual Pillow game cards keep Unicode text on shared baselines and bounded canvases', { skip: !pillow }, async t => {
   const root = await directory(t), content = parseGameDetail(detail(), source(), 1700000000);
   content.title = '合成冒险 🎮：新世界'; content.description = '中文与 English 的排版。\n'.repeat(100);
-  const path = join(root, 'render.json'); await writeFile(path, JSON.stringify({ content, showPrices: true }));
+  const path = join(root, 'render.json'); await writeFile(path, JSON.stringify({ content, paths: {}, maxPages: 1, showPrices: true }));
   const result = spawnSync('python3', ['src/plugins/heybox/render/card.py', 'render', path], { encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr); assert.deepEqual(JSON.parse(result.stdout), { file: 'card.png' });
-  const header = await readFile(join(root, 'card.png')); assert.equal(header.readUInt32BE(16), 1080); assert.ok(header.readUInt32BE(20) <= 3800);
+  assert.equal(result.status, 0, result.stderr); assert.deepEqual(JSON.parse(result.stdout), { files: ['card-0.png'], truncated: false });
+  const header = await readFile(join(root, 'card-0.png')); assert.equal(header.readUInt32BE(16), 1080); assert.ok(header.readUInt32BE(20) <= 3800);
 });

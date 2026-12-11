@@ -16,7 +16,7 @@ import type {PluginContent,PluginRunnerJob} from '../src/plugin-system/contracts
 
 const resource=normalizeBilibiliResource('https://www.bilibili.com/opus/100001')!;
 const signal=()=>new AbortController().signal;
-const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=','base64');
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
 const api=(data:unknown)=>new Response(JSON.stringify({code:0,data}));
 function item(id='100001',text='Synthetic paragraph.'){return {id_str:id,type:'DYNAMIC_TYPE_WORD',modules:{module_author:{mid:'2001',name:'Synthetic author',pub_ts:1700000000,face:'https://i0.hdslb.com/bfs/face/avatar.jpg'},module_dynamic:{desc:{text}}}};}
 const content=():PluginContent=>({type:'post',platform:'bilibili',resourceId:resource.id,url:resource.url,title:'Synthetic post',author:'Synthetic author',publishedAt:1700000000,blocks:[{type:'paragraph',text:'First paragraph\nSecond paragraph'},{type:'image',image:{id:'photo-one',url:'https://i0.hdslb.com/bfs/new_dyn/photo.png',role:'content',status:'pending'}}],retrieval:{status:'ready'}});
@@ -31,10 +31,10 @@ test('Bilibili links classify dynamic, opus, live and unresolved short resources
  const list=bilibiliResources({message:[{type:'json',data:{data:{meta:{detail_1:{qqdocurl:'https://t.bilibili.com/100001'}}}}},{type:'text',data:{text:'https://www.bilibili.com/opus/100001'}}]});assert.equal(list.length,1);
 });
 
-test('old Bilibili configurations gain bounded new defaults and reject unknown display modes',()=>{
- const old=Object.fromEntries(Object.entries(BILIBILI_DEFAULTS).filter(([key])=>!key.startsWith('dynamic')&&!key.startsWith('live')));
- const settings=validateBilibiliConfig(old);assert.equal(settings.dynamicEnhance,true);assert.equal(settings.liveDisplay,'off');assert.equal(settings.autoVideo,false);
- assert.throws(()=>validateBilibiliConfig({dynamicDisplay:'screenshot-any-url'}));
+test('Bilibili configurations apply schema defaults and reject unknown display modes',()=>{
+ const partial=Object.fromEntries(Object.entries(BILIBILI_DEFAULTS).filter(([key])=>!key.startsWith('post')&&!key.startsWith('live')));
+ const settings=validateBilibiliConfig(partial);assert.equal(settings.postEnhance,true);assert.equal(settings.liveDisplay,'off');assert.equal(settings.videoAutoSend,false);assert.equal(settings.postMaxImages,9);
+ assert.throws(()=>validateBilibiliConfig({postDisplay:'screenshot-any-url'}));
 });
 
 test('forwarded dynamic keeps two authors, topics, image order and one original level',()=>{
@@ -83,7 +83,7 @@ test('offline live metadata ignores a stale keyframe and missing author stays pa
 });
 
 test('display policy is independent of contextual enhancement, and info does not add automatic images',()=>{
- const plugin=contentPlugin('bilibili'),settings={...BILIBILI_DEFAULTS,dynamicEnhance:false,dynamicDisplay:'card' as const};
+ const plugin=contentPlugin('bilibili'),settings={...BILIBILI_DEFAULTS,postEnhance:false,postDisplay:'card' as const};
  const next=plugin.afterResolve('share',resource,settings,content());assert.equal(next.provideContext,false);assert.deepEqual(next.prepare,{mode:'card',provideContext:false});
  const info=plugin.afterResolve('info',resource,settings,content());assert.match(info.replyText??'',/Synthetic post/u);assert.equal(info.prepare?.mode,'none');
  const download=plugin.afterResolve('download',resource,settings,content());assert.equal(download.prepare,undefined);assert.match(download.replyText??'',/仅支持视频/u);
@@ -116,8 +116,8 @@ test('card rendering failure falls back to original content while a successful c
  assert.deepEqual(success.outputs,[{kind:'image',assetKey:'card-0',assetRole:'presentation'}]);assert.equal(success.files?.at(-1)?.role,'presentation');
 });
 
-test('context-only preparation skips decorations and enforces the original image count',async t=>{
- const root=await directory(t),j=job();j.presentation={mode:'none',provideContext:true};j.content=content();
+test('context-only preparation skips decorations and enforces configured postMaxImages',async t=>{
+ const root=await directory(t),j=job();j.config={...BILIBILI_DEFAULTS,postMaxImages:4};j.presentation={mode:'none',provideContext:true};j.content=content();
  j.content.authorAvatar={id:'avatar',url:'https://i0.hdslb.com/bfs/face/a.png',role:'avatar'};
  for(let i=0;i<6;i++)j.content.blocks!.push({type:'image',image:{id:'extra-'+i,url:`https://i0.hdslb.com/bfs/new_dyn/${i}.png`,role:'content'}});
  const fetched:string[]=[];const prepared=await preparePresentation(j,root,async input=>{fetched.push(String(input));return new Response(png);},inspect,{},signal());
@@ -178,13 +178,13 @@ test('same image URL in distinct live roles has independent upload provenance',a
  assert.equal(result.files?.length,2);assert.deepEqual(result.files?.map(file=>file.role),['live_preview','cover']);assert.notEqual(result.content?.live?.preview?.assetKey,result.content?.live?.cover?.assetKey);
 });
 
-test('failed decorations are attempted at most thirteen times and source photos get priority',async t=>{
+test('failed decorations are bounded by the asset attempt limit and source photos get priority',async t=>{
  const root=await directory(t),j=job();j.presentation={mode:'card',provideContext:true};
  const spans=Array.from({length:40},(_,i)=>({type:'emoji' as const,text:`[emoji-${i}]`,url:`https://i0.hdslb.com/bfs/garb/${i}.png`}));
  j.content=content();j.content.blocks!.unshift({type:'paragraph',text:spans.map(s=>s.text).join(''),spans});
  let requests=0;const urls:string[]=[];
  const result=await preparePresentation(j,root,async input=>{requests++;urls.push(String(input));return new Response(null,{status:404});},async()=>{throw new Error('renderer unavailable');},{},signal());
- assert.equal(requests,13);assert.ok(urls[0]?.includes('/new_dyn/'));assert.equal(result.content?.retrieval.status,'partial');assert.equal(result.outputs?.[0]?.kind,'reply');
+ assert.equal(requests,28);assert.ok(urls[0]?.includes('/new_dyn/'));assert.equal(result.content?.retrieval.status,'partial');assert.equal(result.outputs?.[0]?.kind,'reply');
 });
 
 test('Pillow plans and inspects JPEGs using EXIF display orientation',{skip:!pillow},async t=>{
@@ -201,10 +201,10 @@ for orientation in (6,8):
  content={'type':'post','platform':'bilibili','resourceId':'post:100001','url':'https://www.bilibili.com/opus/100001','title':'Synthetic EXIF image','blocks':[{'type':'image','image':{'id':'rotated','url':'https://i0.hdslb.com/synthetic.jpg','role':'content','assetKey':'rotated'}}],'retrieval':{'status':'ready'}}
  renderer=module.Renderer({'content':content,'paths':{'rotated':str(path)}},root)
  renderer.plan();item=next(value for value in renderer.items if value['kind']=='image')
- with Image.open(path) as image:size=module.display_size(image)
+ with Image.open(path) as image:size=module.shared.display_size(image)
  renderer.render()
  with Image.open(root/'card-0.png') as card:assert card.height<6000
- results.append({'orientation':orientation,'displaySize':size,'plannedRatio':(item['height']-20)/item['width']})
+ results.append({'orientation':orientation,'displaySize':size,'plannedRatio':(item['height']-item['pad_bottom'])/item['width']})
 print(json.dumps(results))
 `,root,script],{encoding:'utf8',env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});
  assert.equal(result.status,0,result.stderr);

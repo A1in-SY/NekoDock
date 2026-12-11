@@ -81,7 +81,7 @@ test('Bilibili localized short-link destinations reach the video extractor with 
   const root=await mkdtemp(join(tmpdir(),'nekodock-bili-localized-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const resource=normalizeBilibiliResource(short)!;
   const job:PluginRunnerJob={id:'synthetic-job',lease:'synthetic-lease',botId:'synthetic-bot',pluginId:'bilibili',operation:'resolve',command:'share',resource,
-    config:{...BILIBILI_DEFAULTS,subtitles:false},networkProxy:{enabled:false,url:'',noProxy:'',forTools:true},expiresAt:Date.now()+60000};
+    config:{...BILIBILI_DEFAULTS,videoSubtitles:false},networkProxy:{enabled:false,url:'',noProxy:'',forTools:true},expiresAt:Date.now()+60000};
   let extracts=0;
   const execution=await executeBilibiliJob(job,root,signal(),{
     fetch:async input=>{assert.equal(String(input),short);return redirect('https://www.bilibili.com/zh-Hans/video/BV0123456789?p=2');},

@@ -75,7 +75,7 @@ for(const scenario of [
         voiceEnabled:false,allowCommands:false,allowFileWrites:false}});
     const config=app.db.plugins.view(bot.id,scenario.pluginId);
     app.db.plugins.update(bot.id,scenario.pluginId,{expectedRevision:config.revision,enabled:true,config:scenario.pluginId==='heybox'
-      ?{postEnhance:true,postAutoCard:true}:{dynamicEnhance:true,dynamicDisplay:scenario.mode,liveEnhance:true,liveDisplay:scenario.mode}});
+      ?{postEnhance:true,postDisplay:'card'}:{postEnhance:true,postDisplay:scenario.mode,liveEnhance:true,liveDisplay:scenario.mode}});
     app.db.setDesiredState(bot.id,'running');app.db.setRuntime(bot.id,{state:'starting'});await app.gateway.reconcile();
     await f.waitFor(()=>app.gateway.getConnectionStatus(connection.id).online,'mock NapCat login');
     const overrides={CONSOLE_URL:`http://${requestHost}:${port}`,BOT_INSTANCE_ID:bot.id,WORKER_TOKEN:bot.workerToken};

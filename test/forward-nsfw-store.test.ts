@@ -13,7 +13,7 @@ function fixture(t: TestContext) {
   db.setDesiredState(bot.id, 'running');
   t.after(() => { db.close(); rmSync(root, {recursive: true, force: true}); });
   return {bot, file, get db() {return db;}, restart() {db.close(); db = new ConsoleDatabase(file, key); return db;},
-    enable() {return db.plugins.update(bot.id, 'forward-nsfw', {expectedRevision: 0, enabled: true, settings: {apiKey: 'synthetic-classifier-key'}});} };
+    enable() {return db.plugins.update(bot.id, 'forward-nsfw', {expectedRevision: 0, enabled: true, config: {apiKey: 'synthetic-classifier-key'}});} };
 }
 const summary = (imageMessageCount = 7, structuralComplete = true) => ({messageCount: 10, imageMessageCount, imageCount: 20, structuralComplete,
   samples: [{sourceKey: 'forward:s0/n9/s0', attachmentId: 'synthetic-cache-id'}]});
@@ -26,11 +26,11 @@ test('inspection configuration is independent, encrypted and restricted to group
   assert.equal(enabled.configuredSecrets.apiKey, true);
   assert.equal(enabled.config.apiKey, undefined);
   assert.equal(f.db.getBot(f.bot.id)!.config.replyMode, 'random');
-  const saved = f.db.plugins.update(f.bot.id, 'forward-nsfw', {expectedRevision: 1, settings: {maxImages: 8}});
+  const saved = f.db.plugins.update(f.bot.id, 'forward-nsfw', {expectedRevision: 1, config: {maxImages: 8}});
   assert.equal(saved.configuredSecrets.apiKey, true);
   assert.throws(() => f.db.plugins.update(f.bot.id, 'forward-nsfw', {expectedRevision: 1}), /版本冲突/);
   const privateBot = f.db.createBot({name: 'Private example', targetType: 'private', targetId: '2002', connectionId: f.bot.connectionId, config: {}});
-  assert.throws(() => f.db.plugins.update(privateBot.id, 'forward-nsfw', {expectedRevision: 0, enabled: true, settings: {apiKey: 'synthetic-key'}}), /群聊/);
+  assert.throws(() => f.db.plugins.update(privateBot.id, 'forward-nsfw', {expectedRevision: 0, enabled: true, config: {apiKey: 'synthetic-key'}}), /群聊/);
   const sql = new DatabaseSync(f.file, {readOnly: true});
   try { assert.doesNotMatch(String(sql.prepare("SELECT config_cipher FROM plugin_configs WHERE plugin_id='forward-nsfw'").get()!.config_cipher), /synthetic-classifier-key/); }
   finally {sql.close();}
@@ -65,19 +65,16 @@ test('image count includes every picture and starts at the configured minimum re
   assert.equal(f.db.plugins.inspections.claim(new Set())!.id, boundary.id);
 });
 
-test('persisted legacy plugin configuration can be read, restarted and saved with the image-count threshold', t => {
+test('persisted plugin configuration survives restart and preserves secrets across updates', t => {
   const f = fixture(t); f.enable();
-  const encrypt = (f.db as unknown as {encrypt(value: unknown): string}).encrypt.bind(f.db);
-  const sql = new DatabaseSync(f.file);
-  try {
-    sql.prepare("UPDATE plugin_configs SET config_cipher=? WHERE bot_id=? AND plugin_id='forward-nsfw'")
-      .run(encrypt({imageRatioPercent: 100, maxImages: 8, nsfwThresholdPercent: 90, timeoutSeconds: 30,
-        apiKey: 'synthetic-legacy-key', instructions: 'Synthetic classifier criteria', warningText: 'Synthetic reminder'}), f.bot.id);
-  } finally { sql.close(); }
+  const initial = f.db.plugins.update(f.bot.id, 'forward-nsfw', {
+    expectedRevision: 1,
+    config: { minImages: 3, maxImages: 8, nsfwThresholdPercent: 90, timeoutSeconds: 30, instructions: 'Synthetic classifier criteria', warningText: 'Synthetic reminder' },
+  });
+  assert.equal(initial.configuredSecrets.apiKey, true);
   f.restart();
   const view = f.db.plugins.view(f.bot.id, 'forward-nsfw');
-  assert.equal(view.config.minImages, 1);
-  assert.equal(view.config.imageRatioPercent, undefined);
+  assert.equal(view.config.minImages, 3);
   assert.equal(view.config.maxImages, 8);
   assert.equal(view.config.nsfwThresholdPercent, 90);
   assert.equal(view.config.timeoutSeconds, 30);

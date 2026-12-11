@@ -85,9 +85,9 @@ test('adding and removing a declared plugin regenerates separate Console and Run
   assert.match(runner, /example\/runner\.js/u);
   assert.doesNotMatch(runner, /core\/index|example\/index/u);
   assert.match(catalog, /"pluginId": "example"/u);
-  assert.match(catalog, /"type": "secret"/u);
-  assert.match(catalog, /"min": 1/u);
-  assert.doesNotMatch(catalog, /"entries"|"kind"/u);
+  assert.match(catalog, /"secret": true/u);
+  assert.match(catalog, /"minimum": 1/u);
+  assert.doesNotMatch(catalog, /"entries"|"kind"|"fields"/u);
   await rm(plugin, { recursive: true });
   await f.generate();
   assert.doesNotMatch(await readFile(join(f.outputDir, 'runner.ts'), 'utf8'), /example/u);
@@ -226,8 +226,8 @@ test('enum fields generate grouped select options and live resources retain thei
   const manifests = JSON.parse(source.slice(source.indexOf('= [') + 2).replace(/;\s*$/u, ''));
   const plugin = manifests.find((item: {id:string}) => item.id === 'example');
   assert.deepEqual(plugin.resourceTypes, ['post', 'live']);
-  assert.deepEqual(plugin.fields[0], {key:'display',label:'Display',type:'select',default:'off',options:[{value:'off',label:'Closed'},{value:'original',label:'Original'},{value:'card',label:'Card'}],group:'Presentation'});
-  assert.deepEqual(plugin.fields[1].options,[{value:'one',label:'one'},{value:'two',label:'two'}]);
+  assert.deepEqual(plugin.configSchema.properties.display, { type: 'string', title: 'Display', enum: ['off', 'original', 'card'], enumLabels: ['Closed', 'Original', 'Card'], default: 'off', group: 'Presentation' });
+  assert.deepEqual(plugin.configSchema.properties.raw.enum, ['one', 'two']);
 });
 
 test('registry output is deterministic and does not rewrite unchanged generated files', async t => {
@@ -257,9 +257,8 @@ test('configuration parents group child fields under boolean or enum controls wi
   const manifests = JSON.parse(source.slice(source.indexOf('= [') + 2).replace(/;\s*$/u, ''));
   const plugin = manifests.find((item: { id: string }) => item.id === 'example');
   assert.deepEqual(plugin.configSchema.properties.detail, { type: 'boolean', title: 'Detail', default: true, group: 'Presentation', parent: 'autoCard' });
-  assert.deepEqual(plugin.fields[0], { key: 'detail', label: 'Detail', type: 'boolean', default: true, group: 'Presentation', parent: 'autoCard' });
-  assert.equal(plugin.fields[1].parent, undefined);
-  assert.deepEqual(plugin.fields[3], { key: 'count', label: 'Count', type: 'number', min: 1, max: 4, default: 2, parent: 'mode' });
+  assert.equal(plugin.configSchema.properties.autoCard.parent, undefined);
+  assert.deepEqual(plugin.configSchema.properties.count, { type: 'integer', title: 'Count', minimum: 1, maximum: 4, default: 2, parent: 'mode' });
   assert.equal(plugin.configSchema.properties.autoCard.default, false, 'Visual grouping does not force an enabling value');
 });
 
@@ -287,28 +286,43 @@ test('configuration parents reject missing references, incompatible groups and n
   }
 });
 
-test('content plugins keep response abilities independent and declare only game-card price ownership', async () => {
+test('content plugins share unified naming, groups, defaults and declare only game-card price ownership', async () => {
   const plugins = await discoverPlugins(resolve('src/plugins'));
-  for (const id of ['bilibili', 'douyin']) {
-    const plugin = plugins.find((item: { manifest: { id: string } }) => item.manifest.id === id);
-    const fields = plugin.manifest.configSchema.properties;
-    assert.deepEqual(Object.keys(fields).slice(0, 3), ['enhance', 'videoDisplay', 'autoVideo']);
-    for (const key of ['enhance', 'videoDisplay', 'autoVideo']) {
-      assert.equal(fields[key].group, '视频行为');
+  const byId = (id: string) => plugins.find((item: { manifest: { id: string } }) => item.manifest.id === id).manifest.configSchema.properties;
+  for (const id of ['bilibili', 'douyin', 'xiaohongshu']) {
+    const fields = byId(id);
+    for (const key of ['videoEnhance', 'videoDisplay', 'videoAutoSend']) {
+      assert.equal(fields[key].group, '视频');
       assert.equal(fields[key].parent, undefined);
     }
-    assert.equal(fields.maxMiB.group, '媒体与缓存');
-    assert.equal(fields.maxMiB.parent, undefined);
-    assert.equal(fields.maxDurationSeconds.group, '视频下载限制');
-    assert.equal(fields.timeoutSeconds.group, '处理');
+    assert.equal(fields.videoEnhance.default, true);
+    assert.equal(fields.videoDisplay.default, 'off');
+    assert.deepEqual(fields.videoDisplay.enum, ['off', 'card']);
+    assert.equal(fields.videoAutoSend.default, false);
+    for (const key of ['videoMaxDurationSeconds', 'videoMaxResolution', 'videoMaxMiB']) {
+      assert.equal(fields[key].group, '视频下载限制');
+      assert.equal(fields[key].parent, undefined);
+    }
+    assert.equal(fields.timeoutSeconds.group, '处理与限制');
   }
-  const heybox = plugins.find((item: { manifest: { id: string } }) => item.manifest.id === 'heybox').manifest.configSchema.properties;
-  assert.equal(heybox.enhance.parent, undefined);
-  assert.equal(heybox.autoCard.parent, undefined);
-  assert.equal(heybox.showPrices.parent, 'autoCard');
-  assert.equal(heybox.showPrices.group, heybox.autoCard.group);
-  for (const key of ['postEnhance', 'postAutoCard']) { assert.equal(heybox[key].group, '帖子行为'); assert.equal(heybox[key].parent, undefined); }
+  for (const [id, group] of [['bilibili', '动态'], ['heybox', '帖子'], ['xiaohongshu', '图文']] as const) {
+    const fields = byId(id);
+    assert.equal(fields.postEnhance.group, group);
+    assert.equal(fields.postEnhance.default, true);
+    assert.equal(fields.postDisplay.group, group);
+    assert.equal(fields.postDisplay.default, 'off');
+    assert.deepEqual(fields.postDisplay.enum, ['off', 'original', 'card']);
+    assert.equal(fields.postMaxImages.group, '处理与限制');
+    assert.equal(fields.postMaxImages.default, 9);
+  }
+  const heybox = byId('heybox');
+  assert.equal(heybox.gameEnhance.group, '游戏');
+  assert.equal(heybox.gameDisplay.group, '游戏');
+  assert.equal(heybox.gameDisplay.default, 'off');
+  assert.deepEqual(heybox.gameDisplay.enum, ['off', 'card']);
+  assert.equal(heybox.gameShowPrices.parent, 'gameDisplay');
+  assert.equal(heybox.gameShowPrices.group, heybox.gameDisplay.group);
   const children = plugins.flatMap((plugin: { manifest: { id: string; configSchema?: { properties: Record<string, { parent?: string }> } } }) =>
     Object.entries(plugin.manifest.configSchema?.properties ?? {}).flatMap(([key, field]) => field.parent ? [`${plugin.manifest.id}.${key}`] : []));
-  assert.deepEqual(children, ['heybox.showPrices']);
+  assert.deepEqual(children, ['heybox.gameShowPrices']);
 });

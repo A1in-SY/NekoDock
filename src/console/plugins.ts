@@ -14,6 +14,7 @@ const object=(v:unknown):Record<string,unknown>|null=>v!==null&&typeof v==='obje
 const identifier=(v:unknown)=>typeof v==='string'&&v.length>0&&v.length<=200?v:typeof v==='number'&&Number.isSafeInteger(v)?String(v):null;
 const safeCode=(v:unknown)=>typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,100}$/u.test(v)?v:'PLUGIN_OPERATION_FAILED';
 export const PLUGIN_QUEUE_LIMITS={jobs:1000,sourceBytes:4*1024*1024} as const;
+export const PLUGIN_MEDIA_POLICY={waitSeconds:3,cacheHours:24,cacheMaxBytes:1024*1024*1024} as const;
 
 /** Plugin state uses the Console transaction, while only Workers assign chat ownership. */
 export class ConsolePlugins {
@@ -67,17 +68,17 @@ export class ConsolePlugins {
     const conf=pluginId==='core'?{enabled:true,revision:1,settings:{}}:this.config(botId,pluginId);
     const settings={...conf.settings} as Record<string,unknown>,configuredSecrets:Record<string,boolean>={};
     for(const [key,field] of Object.entries(manifest.configSchema?.properties??{}))if(field.secret){configuredSecrets[key]=typeof settings[key]==='string'&&!!settings[key];delete settings[key];}
-    return {id:manifest.id,pluginId:manifest.id,enabled:conf.enabled,revision:conf.revision,config:settings,settings,cookieConfigured:!!configuredSecrets.cookie,configuredSecrets,manifest,jobs:this.jobs(botId,50,manifest.id)};
+    return {id:manifest.id,enabled:conf.enabled,revision:conf.revision,config:settings,configuredSecrets,manifest,jobs:this.jobs(botId,50,manifest.id)};
   }
   update(botId:string,pluginId:string,input:unknown):PluginInstanceView {
     const body=object(input);if(!body)throw new Error('插件配置必须为对象');
-    for(const key of Object.keys(body))if(!['expectedRevision','enabled','config','settings'].includes(key))throw new Error('插件配置包含未知项目');
-    if(pluginId==='core') {if(body.enabled===false)throw new Error('内置插件不可关闭');if(body.config!==undefined||body.settings!==undefined)throw new Error('内置插件没有可修改配置');return this.view(botId,pluginId);}
+    for(const key of Object.keys(body))if(!['expectedRevision','enabled','config'].includes(key))throw new Error('插件配置包含未知项目');
+    if(pluginId==='core') {if(body.enabled===false)throw new Error('内置插件不可关闭');if(body.config!==undefined)throw new Error('内置插件没有可修改配置');return this.view(botId,pluginId);}
     const definition=configurablePlugin(pluginId);
     return this.host.transaction(()=>{
       const current=this.config(botId,pluginId);if(body.expectedRevision!==current.revision)throw new Error('插件配置版本冲突，请刷新后重试');
       const enabled=body.enabled??current.enabled;if(typeof enabled!=='boolean')throw new Error('插件开关必须为布尔值');
-      const settings=configurablePlugin(pluginId).validateConfig(body.config??body.settings??{},current.settings);
+      const settings=configurablePlugin(pluginId).validateConfig(body.config??{},current.settings);
       if(enabled&&definition.kind==='observer') {
         if(this.host.requireBot(botId).targetType!=='group')throw new Error('插件仅支持群聊实例');
         definition.validateEnabled?.(settings);
@@ -239,13 +240,14 @@ export class ConsolePlugins {
       return {accepted:true as const};
     });
   }
-  snapshot(botId:string):{results:PluginResult[];commands:ReturnType<ConsolePlugins['commands']>;bindingsRequired:string[];pendingBindings:string[];pendingSources:string[];waitSeconds:number} {
+  snapshot(botId:string):{results:PluginResult[];commands:ReturnType<ConsolePlugins['commands']>;pendingBindings:string[];pendingSources:string[];waitSeconds:number} {
     const bot=this.host.requireBot(botId);const enabledConfigs=contentPlugins.map(plugin=>({plugin,config:this.config(botId,plugin.manifest.id)})).filter(item=>item.config.enabled);
     const results=bot.desiredState==='running'?(this.db.prepare('SELECT * FROM plugin_results WHERE bot_id=? AND conversation_id IS NOT NULL AND acknowledged_at IS NULL ORDER BY created_at,id LIMIT 100').all(botId) as unknown as ResultRow[]).map(r=>this.decodeResult(r)):[];
     for(let index=0;index<results.length;index++) {const result=results[index]!;if(result.kind!=='enrichment'&&!result.delivery&&result.expiresAt!==undefined&&result.expiresAt<Date.now()){this.cancel(botId,result.id,'PLUGIN_SEND_EXPIRED');results[index]=this.getResult(botId,result.id)!;}}
-    const bindingsRequired=(this.db.prepare("SELECT source_message_id FROM plugin_jobs WHERE bot_id=? AND operation<>'inspect' AND conversation_id IS NULL UNION SELECT source_message_id FROM plugin_results WHERE bot_id=? AND conversation_id IS NULL LIMIT 1000").all(botId,botId) as Array<{source_message_id:string}>).map(r=>r.source_message_id);
+    const pendingBindings=(this.db.prepare("SELECT source_message_id FROM plugin_jobs WHERE bot_id=? AND operation<>'inspect' AND conversation_id IS NULL UNION SELECT source_message_id FROM plugin_results WHERE bot_id=? AND conversation_id IS NULL LIMIT 1000").all(botId,botId) as Array<{source_message_id:string}>).map(r=>r.source_message_id);
     const pendingSources=(this.db.prepare("SELECT DISTINCT source_message_id FROM plugin_jobs WHERE bot_id=? AND operation='resolve' AND state IN ('queued','running') ORDER BY created_at LIMIT 1000").all(botId) as Array<{source_message_id:string}>).map(r=>r.source_message_id);
-    return {results:results.filter(result=>result.kind==='enrichment'||result.delivery||this.groupReady(botId,result)),commands:this.commands(botId),bindingsRequired,pendingBindings:bindingsRequired,pendingSources,waitSeconds:Math.max(0,...enabledConfigs.map(({plugin,config})=>plugin.policy(config.settings).waitSeconds))};
+    const waitSeconds=enabledConfigs.length?Math.max(0,...enabledConfigs.map(({plugin,config})=>plugin.policy(config.settings).waitSeconds??PLUGIN_MEDIA_POLICY.waitSeconds)):0;
+    return {results:results.filter(result=>result.kind==='enrichment'||result.delivery||this.groupReady(botId,result)),commands:this.commands(botId),pendingBindings,pendingSources,waitSeconds};
   }
   claim(now=Date.now()):PluginRunnerJob|null {
     return this.host.transaction(()=>{

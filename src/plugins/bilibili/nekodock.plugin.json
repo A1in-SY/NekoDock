@@ -2,8 +2,8 @@
   "kind": "nekodock-plugin",
   "id": "bilibili",
   "name": "哔哩哔哩增强",
-  "description": "解析视频、动态和直播分享，补充内容资料，并按实例配置展示。",
-  "version": "1.2.3",
+  "description": "解析视频、动态和直播分享，补充上下文资料，并按实例设置展示排版图片、原始图文或视频。",
+  "version": "2.0.0",
   "apiVersion": 1,
   "entries": {
     "console": "./index.js",
@@ -22,145 +22,111 @@
   "configSchema": {
     "type": "object",
     "properties": {
-      "enhance": {
+      "videoEnhance": {
         "type": "boolean",
         "title": "视频上下文增强",
         "default": true,
-        "group": "视频行为"
+        "group": "视频"
       },
       "videoDisplay": {
         "type": "string",
         "title": "视频自动展示",
         "description": "将视频资料排版为图片发送，与上下文增强和自动发送视频分别控制。",
-        "enum": [
-          "off",
-          "card"
-        ],
-        "enumLabels": [
-          "关闭",
-          "排版图片"
-        ],
+        "enum": ["off", "card"],
+        "enumLabels": ["关闭", "排版图片"],
         "default": "off",
-        "group": "视频行为"
+        "group": "视频"
       },
-      "autoVideo": {
+      "videoAutoSend": {
         "type": "boolean",
         "title": "自动发送视频",
         "default": false,
-        "group": "视频行为"
+        "group": "视频"
       },
-      "subtitles": {
+      "videoSubtitles": {
         "type": "boolean",
         "title": "尝试获取字幕",
+        "description": "解析视频资料时尝试读取可用字幕，供上下文增强和 /bili info 使用。",
         "default": true,
-        "group": "视频资料"
+        "group": "视频"
       },
-      "maxDurationSeconds": {
-        "type": "integer",
-        "title": "视频时长上限（秒）",
-        "minimum": 1,
-        "maximum": 3600,
-        "default": 300,
-        "group": "视频下载限制",
-        "description": "自动发送视频与 /bili download 共用的时长限制。"
-      },
-      "maxHeight": {
-        "type": "integer",
-        "title": "最高画面高度",
-        "minimum": 144,
-        "maximum": 1080,
-        "default": 720,
-        "group": "视频下载限制",
-        "description": "自动发送视频与 /bili download 共用的清晰度限制。"
-      },
-      "dynamicEnhance": {
+      "postEnhance": {
         "type": "boolean",
         "title": "动态上下文增强",
         "default": true,
-        "group": "动态行为"
+        "group": "动态"
       },
-      "dynamicDisplay": {
+      "postDisplay": {
         "type": "string",
         "title": "动态自动展示",
-        "enum": [
-          "off",
-          "original",
-          "card"
-        ],
-        "enumLabels": [
-          "关闭",
-          "原始图文",
-          "排版图片"
-        ],
+        "description": "原始图文分别发送正文和配图；排版图片将作者、正文与配图排成卡片。",
+        "enum": ["off", "original", "card"],
+        "enumLabels": ["关闭", "原始图文", "排版图片"],
         "default": "off",
-        "group": "动态行为"
+        "group": "动态"
       },
       "liveEnhance": {
         "type": "boolean",
         "title": "直播上下文增强",
         "default": true,
-        "group": "直播行为"
+        "group": "直播"
       },
       "liveDisplay": {
         "type": "string",
         "title": "直播自动展示",
-        "enum": [
-          "off",
-          "original",
-          "card"
-        ],
-        "enumLabels": [
-          "关闭",
-          "原始图文",
-          "排版图片"
-        ],
+        "description": "原始图文发送直播资料和封面/预览；排版图片将状态与画面排成卡片。",
+        "enum": ["off", "original", "card"],
+        "enumLabels": ["关闭", "原始图文", "排版图片"],
         "default": "off",
-        "group": "直播行为"
+        "group": "直播"
       },
-      "maxMiB": {
+      "videoMaxDurationSeconds": {
         "type": "integer",
-        "title": "单个媒体大小上限（MiB）",
+        "title": "视频时长上限（秒）",
+        "description": "自动发送视频与 /bili download 共用的时长上限。",
+        "minimum": 1,
+        "maximum": 3600,
+        "default": 300,
+        "group": "视频下载限制"
+      },
+      "videoMaxResolution": {
+        "type": "integer",
+        "title": "清晰度上限（短边像素）",
+        "description": "按画面短边限制视频清晰度，兼顾横屏与竖屏。",
+        "minimum": 144,
+        "maximum": 1080,
+        "default": 720,
+        "group": "视频下载限制"
+      },
+      "videoMaxMiB": {
+        "type": "integer",
+        "title": "视频大小上限（MiB）",
         "minimum": 1,
         "maximum": 256,
         "default": 50,
-        "group": "媒体与缓存"
+        "group": "视频下载限制"
       },
-      "cacheHours": {
+      "postMaxImages": {
         "type": "integer",
-        "title": "媒体缓存保留（小时）",
+        "title": "单篇配图上限（张）",
+        "description": "单条动态最多获取并展示的配图数量。",
         "minimum": 1,
-        "maximum": 720,
-        "default": 24,
-        "group": "媒体与缓存"
-      },
-      "cacheMaxMiB": {
-        "type": "integer",
-        "title": "媒体缓存容量（MiB）",
-        "minimum": 50,
-        "maximum": 16384,
-        "default": 1024,
-        "group": "媒体与缓存"
+        "maximum": 15,
+        "default": 9,
+        "group": "处理与限制"
       },
       "timeoutSeconds": {
         "type": "integer",
-        "title": "单次处理超时（秒）",
-        "minimum": 5,
+        "title": "处理超时（秒）",
+        "minimum": 10,
         "maximum": 600,
         "default": 120,
-        "group": "处理"
-      },
-      "waitSeconds": {
-        "type": "integer",
-        "title": "本轮等待解析（秒）",
-        "minimum": 0,
-        "maximum": 5,
-        "default": 2,
-        "group": "处理"
+        "group": "处理与限制"
       },
       "cookie": {
         "type": "string",
         "title": "Cookie（可选）",
-        "description": "仅填写本实例使用的 Cookie；留空保留，清除时显式提交空字符串。",
+        "description": "仅当前实例使用；用于获取需要登录态的字幕、画质或受限内容。匿名通常可用，留空保持不变。",
         "secret": true,
         "group": "访问"
       }

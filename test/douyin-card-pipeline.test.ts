@@ -26,7 +26,7 @@ async function fixture(t: TestContext, config: Record<string, unknown> = {}) {
   t.after(async () => { db.close(); await rm(root, { recursive: true, force: true }); });
   const bot = db.createBot({ name: 'Synthetic bot', targetType: 'group', targetId: '1001', config: {} });
   db.setDesiredState(bot.id, 'running');
-  db.plugins.update(bot.id, 'douyin', { expectedRevision: 0, enabled: true, config: { videoDisplay: 'card', autoVideo: true, ...config } });
+  db.plugins.update(bot.id, 'douyin', { expectedRevision: 0, enabled: true, config: { videoDisplay: 'card', videoAutoSend: true, ...config } });
   const event = { message_id: 'source', message: [{ type: 'text', data: { text: url } }] };
   const register = () => {
     db.plugins.register(bot.id, event);
@@ -90,8 +90,8 @@ test('a ready Douyin card can finish its ACK while video download is still runni
 });
 
 for (const scenario of [
-  { name: 'only card enabled', config: { enhance: false, autoVideo: false }, duration: 60 },
-  { name: 'video duration exceeds the download limit', config: { enhance: false, autoVideo: true }, duration: 301 },
+  { name: 'only card enabled', config: { videoEnhance: false, videoAutoSend: false }, duration: 60 },
+  { name: 'video duration exceeds the download limit', config: { videoEnhance: false, videoAutoSend: true }, duration: 301 },
 ] as const) {
   test(`Douyin prepares a card with no enrichment or download when ${scenario.name}`, async t => {
     const f = await fixture(t, scenario.config), jobs = f.resolveWith({ ...content, durationSeconds: scenario.duration });
@@ -107,7 +107,7 @@ for (const scenario of [
 }
 
 test('Douyin card jobs and ACK facts remain stable across duplicate shares and Console restart', async t => {
-  const f = await fixture(t, { enhance: false, autoVideo: false }), jobs = f.resolveWith();
+  const f = await fixture(t, { videoEnhance: false, videoAutoSend: false }), jobs = f.resolveWith();
   const prepare = jobs.get('prepare')!, id = await f.card(prepare);
   const deliveryId = f.db.plugins.authorizeSend(f.bot.id, id).deliveryId;
   f.db.plugins.finishSend(f.bot.id, id, { ok: true, messageId: 'actual-card-id' });

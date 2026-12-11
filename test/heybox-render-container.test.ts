@@ -14,7 +14,7 @@ import {executeHeyboxJob} from '/app/dist/src/plugins/heybox/runner.js';
 import {execFileSync} from 'node:child_process';
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGPUaLrEwMDAxAAGUAoAG94BgqFCKSEAAAAASUVORK5CYII=','base64');
 const resource={kind:'game',id:'game:pc:123456',url:'https://www.xiaoheihe.cn/app/topic/game/pc/123456'};
-const config={enhance:true,autoCard:true,showPrices:true};
+const config={gameEnhance:true,gameDisplay:'card',gameShowPrices:true};
 const job={id:'synthetic-job',lease:'synthetic-lease',botId:'synthetic-bot',pluginId:'heybox',operation:'resolve',resource,config,
  networkProxy:{enabled:false,url:'',noProxy:'',forTools:true},expiresAt:Date.now()+60000};
 let requests=0;
@@ -56,7 +56,7 @@ import {execFileSync} from 'node:child_process';
 const tall=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGPUaLrEwMDAxAAGUAoAG94BgqFCKSEAAAAASUVORK5CYII=','base64');
 const wide=execFileSync('python3',['-c','from PIL import Image;import io,sys;s=io.BytesIO();Image.new("RGB",(2,1),"#275c61").save(s,format="PNG");sys.stdout.buffer.write(s.getvalue())']);
 const resource={kind:'post',id:'post:synthetic-share',url:'https://www.xiaoheihe.cn/app/bbs/link/synthetic-share'};
-const job={id:'synthetic-post-job',lease:'synthetic-lease',botId:'synthetic-bot',pluginId:'heybox',operation:'resolve',resource,config:{},
+const job={id:'synthetic-post-job',lease:'synthetic-lease',botId:'synthetic-bot',pluginId:'heybox',operation:'resolve',resource,config:{postMaxImages:12,postDisplay:'card'},
  networkProxy:{enabled:false,url:'',noProxy:'',forTools:true},expiresAt:Date.now()+60000};
 let requests=0;
 const fetcher=async input=>{

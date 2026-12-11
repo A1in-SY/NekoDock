@@ -154,16 +154,6 @@ export function publicPluginManifest(declaration) {
     ...manifest,
     required: manifest.id === 'core',
     commands: manifest.commands.map(command => ({ ...command, pluginId: manifest.id })),
-    fields: Object.entries(manifest.configSchema?.properties ?? {}).map(([key, field]) => ({
-      key, label: field.title, type: field.enum ? 'select' : field.secret ? 'secret' : field.type === 'integer' ? 'number' : field.type,
-      ...(field.description === undefined ? {} : { description: field.description }),
-      ...(field.minimum === undefined ? {} : { min: field.minimum }),
-      ...(field.maximum === undefined ? {} : { max: field.maximum }),
-      ...(field.default === undefined ? {} : { default: field.default }),
-      ...(field.enum === undefined ? {} : { options: field.enum.map((value, index) => ({ value, label: field.enumLabels?.[index] ?? value })) }),
-      ...(field.group === undefined ? {} : { group: field.group }),
-      ...(field.parent === undefined ? {} : { parent: field.parent }),
-    })),
   };
 }
 

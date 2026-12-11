@@ -4,7 +4,7 @@ import type { PublicBot } from '../../src/console/contracts';
 import type { PluginInstanceView, PluginJobView, PublicPluginDefinition } from '../../src/plugin-contract';
 import { api, errorText } from './api';
 import { date, Empty, ErrorBox, Icon, Notice } from './ui';
-import { filterPluginJobs, isCommandOnlyPlugin, isForwardInspectionPlugin, pluginDefaults, pluginDeliveryKindLabels, pluginDeliveryLabels, pluginFieldGroups, pluginFieldRows, pluginJobLabels, pluginJobNeedsAttention, pluginInspectionOutcomeText, pluginInspectionPercent, pluginInspectionReasonText, pluginOperationLabels, pluginPayload, pluginRecordTitle, pluginResourceLink, pluginSupportsTarget } from './plugins-state';
+import { filterPluginJobs, isCommandOnlyPlugin, isForwardInspectionPlugin, pluginCatalogSummary, pluginDefaults, pluginDeliveryKindLabels, pluginDeliveryLabels, pluginFieldGroups, pluginFieldRows, pluginJobLabels, pluginJobNeedsAttention, pluginInspectionOutcomeText, pluginInspectionPercent, pluginInspectionReasonText, pluginOperationLabels, pluginPayload, pluginRecordTitle, pluginResourceLink, pluginSupportsTarget } from './plugins-state';
 import type { PluginFieldEntry, PluginJobFilter } from './plugins-state';
 import './plugins.css';
 
@@ -39,7 +39,7 @@ function PluginList({ plugins, selectedId, onSelect, views }: { plugins: PublicP
     return <button key={plugin.id} type="button" className={'plugin-list-item ' + (selectedId === plugin.id ? 'selected' : '')} aria-current={selectedId === plugin.id ? 'true' : undefined} onClick={() => onSelect(plugin.id)}>
       <span className="plugin-list-title"><strong>{plugin.name}</strong><span className={'plugin-pill ' + (view && !view.enabled ? 'disabled' : '')}>{plugin.required ? '内置' : view ? view.enabled ? '已启用' : '未启用' : '已安装'}</span></span>
       <span className="plugin-list-description">{plugin.description || '会话控制和帮助指令'}</span>
-      <span className="plugin-list-meta"><span className="mono">v{plugin.version}</span><span>{view ? `${view.jobs.length} 条最近记录` : isForwardInspectionPlugin(plugin) ? '自动图片检查' : `${plugin.commands.length} 个指令`}</span></span>
+      <span className="plugin-list-meta"><span className="mono">v{plugin.version}</span><span>{view ? `${view.jobs.length} 条最近记录` : pluginCatalogSummary(plugin)}</span></span>
     </button>;
   })}</nav>;
 }
@@ -140,12 +140,15 @@ function PluginEditor({ view, botId, targetType, notify, onSaved }: { view: Plug
         const parameters = rows.every(row => row.field.type !== 'boolean' && !row.field.enum && row.children.length === 0);
         return <fieldset className="plugin-field-group" key={group.name} data-plugin-group={group.name}>
           {group.name && <legend>{group.name}</legend>}
-          <div className={parameters ? 'plugin-parameter-grid' : 'plugin-behavior-list'}>{rows.map(({ key, field, children }) => <div className={'plugin-field-unit ' + (field.secret || multilineField(key) ? 'plugin-field-unit-full' : '')} key={key} data-plugin-field={key}>
+          <div className={parameters ? 'plugin-parameter-grid' : 'plugin-behavior-list'}>{rows.map(({ key, field, children }) => {
+            const parentInactive = values[key] === false || values[key] === 'off';
+            return <div className={'plugin-field-unit ' + (field.secret || multilineField(key) ? 'plugin-field-unit-full' : '')} key={key} data-plugin-field={key}>
             {renderField([key, field])}
-            {children.length > 0 && <div className="plugin-field-children" role="group" aria-label={`${field.title}的选项`} data-parent-field={key}>
+            {children.length > 0 && <div className={'plugin-field-children' + (parentInactive ? ' inactive' : '')} role="group" aria-label={`${field.title}的选项`} data-parent-field={key}>
               {children.map(entry => <div className="plugin-field-unit" key={entry[0]} data-plugin-field={entry[0]}>{renderField(entry)}</div>)}
             </div>}
-          </div>)}</div>
+          </div>;
+          })}</div>
         </fieldset>;
       })}</div>}
       {!view.manifest.required && <><Notice>{inspectionPlugin ? enabled ? '图片检查独立于主会话运行。提醒发送成功后进入聊天上下文，不额外触发模型回复；检查过程与分值仅保留在插件记录。' : '启用后检查新收到的合并转发；已有转发不会补查。' : enabled ? view.manifest.commands.length ? '插件指令及其实际回复会进入聊天上下文，不额外触发模型回复。' : '解析资料和自动展示分别由本页开关控制，实际发送的媒体会进入聊天记录。' : commandOnly ? '启用后处理新收到的插件指令；已有聊天记录继续保留。' : '启用后处理新收到的分享；已有资料和聊天记录继续保留。'}</Notice>

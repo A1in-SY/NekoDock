@@ -1,204 +1,128 @@
-"""Render a bounded game card using validated local assets and structured game data."""
-import json
+"""Render a bounded Heybox game card using the shared card renderer."""
 import sys
-import unicodedata
-import warnings
-from datetime import datetime, timezone, timedelta
-from functools import lru_cache
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-MAX_PIXELS = 24_000_000
-Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-warnings.simplefilter('error', Image.DecompressionBombWarning)
-FONT_PATHS = ['/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc', '/System/Library/Fonts/Hiragino Sans GB.ttc']
-EMOJI_PATHS = ['/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf', '/System/Library/Fonts/Apple Color Emoji.ttc']
-INK, MUTED, GREEN = '#233b35', '#73847c', '#39775b'
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'plugin-system' / 'render'))
+import nekodock_cards as shared
 
 
-@lru_cache(maxsize=20)
-def font(size, bold=False):
-    for path in FONT_PATHS:
-        if Path(path).is_file():
-            candidate = path.replace('Regular.ttc', 'Bold.ttc') if bold else path
-            if not Path(candidate).is_file():
-                candidate = path
-            return ImageFont.truetype(candidate, size, index=2 if path.startswith('/System/') and bold else 0)
-    raise ValueError('HEYBOX_FONT_UNAVAILABLE')
+def _format_money(amount, currency=''):
+    text = str(amount).strip()
+    if not text:
+        return ''
+    cur = (currency or '').strip()
+    if not cur:
+        return text
+    if cur in ('¥', '￥', '$', '€', '£'):
+        return f'{cur}{text}'
+    return f'{cur} {text}'
 
 
-def clusters(text):
-    groups = []
-    for char in text:
-        paired_flag = groups and 0x1f1e6 <= ord(char) <= 0x1f1ff and len(groups[-1]) == 1 and 0x1f1e6 <= ord(groups[-1]) <= 0x1f1ff
-        if groups and (unicodedata.combining(char) or unicodedata.category(char) in ('Mc', 'Me') or char in '\ufe0e\ufe0f\u200d' or groups[-1].endswith('\u200d') or 0x1f3fb <= ord(char) <= 0x1f3ff or paired_flag):
-            groups[-1] += char
+class Renderer(shared.Renderer):
+    error_prefix = 'HEYBOX'
+    brand_name = '小黑盒'
+    brand_color = '#20242b'
+    accent_segments = ((0, 260, '#f3c544'),)
+
+    def __init__(self, request, root):
+        super().__init__(request, root)
+        self.max_pages = 1
+
+    def heading(self):
+        return '游戏分享'
+
+    def footer_right(self):
+        observed = shared.stamp(self.content.get('observedAt'))
+        return ('更新于 ' + observed) if observed else ''
+
+    def plan(self):
+        content = self.content
+        if content.get('type') != 'game' or not isinstance(content.get('game'), dict):
+            raise ValueError('HEYBOX_RENDER_INVALID')
+        game = content['game']
+
+        cover = next(
+            (block['image'] for block in content.get('blocks', [])
+             if block.get('type') == 'image' and block.get('image', {}).get('role') == 'cover'),
+            None,
+        )
+        if cover and self.local(cover):
+            self.picture(cover, fit_size=(shared.CONTENT_WIDTH, 450), pad_bottom=22)
+
+        title = (content.get('title') or '').strip()[:500]
+        self.paragraph(title, size=42, color=shared.INK, bold=True, max_lines=3, gap=8)
+
+        name_en = (game.get('nameEnglish') or '').strip()
+        if name_en and name_en.casefold() != title.casefold():
+            self.paragraph(name_en, size=24, color=shared.MUTED, max_lines=2, gap=14)
         else:
-            groups.append(char)
-    return groups
+            self.items.append({'kind': 'gap', 'height': 8, 'indent': 0, 'quote': False})
 
+        highlights = []
+        platform = (game.get('platformName') or {'pc': 'PC', 'console': '主机', 'mobile': '手机'}.get(game.get('gameType'), '') or '').strip()
+        if platform:
+            highlights.append(platform)
+        score = game.get('score')
+        if isinstance(score, dict) and score.get('value') is not None and score.get('scale'):
+            score_text = f"{score.get('source') or '小黑盒'}评分 {score['value']:g} / {score['scale']:g}"
+            if score.get('count') is not None:
+                score_text += f"（{int(score['count']):,} 人评价）"
+            highlights.append(score_text)
+        if game.get('isFree'):
+            highlights.append('免费游玩')
+        if highlights:
+            self.paragraph('  ·  '.join(highlights), size=27, color=shared.GREEN, bold=True, max_lines=2, gap=18)
 
-@lru_cache(maxsize=48)
-def emoji(text, size):
-    for path in EMOJI_PATHS:
-        if not Path(path).is_file():
-            continue
-        try:
-            f = ImageFont.truetype(path, 109 if 'Noto' in path else 64)
-            image = Image.new('RGBA', (256, 256))
-            ImageDraw.Draw(image).text((0, 0), text, font=f, embedded_color=True, anchor='lt')
-            if image.getbbox():
-                image = image.crop(image.getbbox())
-                image.thumbnail((size, size), Image.Resampling.LANCZOS)
-                return image
-        except (OSError, ValueError):
-            pass
-    return None
+        if self.request.get('showPrices', True):
+            for price in (game.get('prices') or [])[:4]:
+                currency = price.get('currency') or ''
+                title_parts = [price.get('label') or '价格']
+                if price.get('region'):
+                    title_parts.append(price['region'])
+                value_parts = [_format_money(price['current'], currency)]
+                original = price.get('original')
+                if original and str(original).strip() != str(price['current']).strip():
+                    value_parts.append('原价 ' + _format_money(original, currency))
+                discount = price.get('discountPercent')
+                if isinstance(discount, (int, float)) and discount > 0:
+                    value_parts.append(f'-{discount:g}%')
+                rows = [
+                    (' · '.join(title_parts), 23, shared.MUTED, False, 1),
+                    ('   '.join(value_parts), 30, shared.INK, True, 2),
+                ]
+                if price.get('recordedLowest') is not None:
+                    rows.append(('史低：' + _format_money(price['recordedLowest'], currency), 23, shared.MUTED, False, 1))
+                if price.get('condition'):
+                    rows.append((price['condition'], 23, shared.MUTED, False, 3))
+                self.info_box(rows, gap=14)
 
+        facts = []
+        if game.get('releaseDate'):
+            facts.append(f"发行时间：{game['releaseDate']}")
+        if game.get('developers'):
+            facts.append('开发商：' + '、'.join(game['developers']))
+        if game.get('publishers'):
+            facts.append('发行商：' + '、'.join(game['publishers']))
+        all_platforms = list(dict.fromkeys(p.get('name', '').strip() for p in (game.get('platforms') or []) if p.get('name', '').strip()))
+        # Only list all platforms when it adds information beyond the primary platform badge.
+        if all_platforms and (len(all_platforms) > 1 or all_platforms[0].casefold() != platform.casefold()):
+            facts.append('支持平台：' + ' / '.join(all_platforms))
+        if facts:
+            self.paragraph('\n'.join(facts), size=24, color=shared.MUTED, max_lines=6, gap=14)
 
-def units(text, size, bold=False):
-    f = font(size, bold)
-    out = []
-    for cluster in clusters(text):
-        picture = emoji(cluster, size) if any(ord(char) >= 0x1f000 or 0x2600 <= ord(char) <= 0x27ff for char in cluster) else None
-        out.append((cluster, max(1, size if picture else f.getlength(cluster)), picture))
-    return out
+        tags = [str(tag).strip() for tag in (game.get('tags') or []) if isinstance(tag, str) and tag.strip()]
+        if tags:
+            self.paragraph(' · '.join(tags), size=24, color=shared.GREEN, max_lines=3, gap=16)
 
+        if content.get('description'):
+            self.paragraph('简介', size=27, color=shared.INK, bold=True, max_lines=1, gap=8)
+            self.paragraph(content['description'], size=26, color=shared.BODY, max_lines=8, gap=12)
 
-def wrapped(text, size, width, max_lines, bold=False):
-    lines, line, used = [], [], 0
-    for value in units(str(text)[:12000], size, bold):
-        if value[0] == '\n' or line and used + value[1] > width:
-            lines.append(line)
-            if len(lines) == max_lines:
-                if value[0] != '\n':
-                    while lines[-1] and sum(x[1] for x in lines[-1]) + font(size, bold).getlength('…') > width:
-                        lines[-1].pop()
-                    lines[-1].append(('…', font(size, bold).getlength('…'), None))
-                return lines
-            line, used = [], 0
-            if value[0] == '\n':
-                continue
-        line.append(value)
-        used += value[1]
-    if line:
-        lines.append(line)
-    return lines[:max_lines]
-
-
-def draw_lines(canvas, lines, top, size, fill=INK, bold=False, x=52):
-    f = font(size, bold)
-    for line in lines:
-        baseline, left = top + f.getmetrics()[0], x
-        for text, width, picture in line:
-            if picture:
-                canvas.paste(picture, (round(left), round(baseline - size + (size - picture.height) / 2)), picture)
-            else:
-                ImageDraw.Draw(canvas).text((left, baseline), text, font=f, fill=fill, anchor='ls')
-            left += width
-        top += int(size * 1.5)
-    return top
-
-
-def image_info(path):
-    with Image.open(path) as image:
-        width, height = image.size
-        if width <= 0 or height <= 0 or width * height > MAX_PIXELS:
-            raise ValueError('HEYBOX_IMAGE_LIMIT')
-        if image.getexif().get(274) in (5, 6, 7, 8):
-            width, height = height, width
-        return {'width': width, 'height': height}
-
-
-def render(request_path):
-    request_path = Path(request_path).resolve()
-    if request_path.stat().st_size > 256 * 1024:
-        raise ValueError('HEYBOX_RENDER_LIMIT')
-    request = json.loads(request_path.read_text())
-    content, root = request['content'], request_path.parent
-    if content.get('type') != 'game' or not isinstance(content.get('game'), dict):
-        raise ValueError('HEYBOX_RENDER_INVALID')
-    game = content['game']
-    blocks = []
-    blocks.append((str(content.get('title', ''))[:500], 44, INK, True, 3))
-    if game.get('nameEnglish'):
-        blocks.append((game['nameEnglish'], 25, MUTED, False, 2))
-    platform = game.get('platformName') or {'pc': 'PC', 'console': '主机', 'mobile': '手机'}.get(game.get('gameType'), '')
-    if platform:
-        blocks.append((platform, 28, GREEN, True, 2))
-    score = game.get('score')
-    if score:
-        label = f"{score.get('source', '小黑盒')}评分  {score['value']:g} / {score['scale']:g}"
-        if score.get('count') is not None:
-            label += f"  ·  {score['count']:g} 人评价"
-        blocks.append((label, 32, GREEN, True, 2))
-    if game.get('isFree'):
-        blocks.append(('免费游玩', 30, GREEN, True, 1))
-    if request.get('showPrices', True):
-        for price in game.get('prices', [])[:4]:
-            label = f"{price['label']}  {price.get('currency', '')} {price['current']}".strip()
-            if price.get('region'):
-                label += f"  ·  {price['region']}"
-            if price.get('discountPercent'):
-                label += f"  ·  优惠 {price['discountPercent']:g}%"
-            blocks.append((label, 29, INK, True, 2))
-            if price.get('recordedLowest') is not None:
-                blocks.append((f"小黑盒记录史低 · 该平台  {price['recordedLowest']}", 24, MUTED, False, 2))
-            if price.get('condition'):
-                blocks.append((price['condition'], 24, MUTED, False, 3))
-    for label, key in [('发行时间', 'releaseDate'), ('开发商', 'developers'), ('发行商', 'publishers')]:
-        value = game.get(key)
-        if value:
-            blocks.append((label + '：' + ('、'.join(value) if isinstance(value, list) else value), 25, MUTED, False, 2))
-    if game.get('platforms'):
-        blocks.append(('游戏平台：' + ' / '.join(dict.fromkeys(p['name'] for p in game['platforms'])), 25, MUTED, False, 2))
-    if game.get('tags'):
-        blocks.append((' · '.join(game['tags']), 24, GREEN, False, 3))
-    if content.get('description'):
-        blocks.append(('简介', 28, INK, True, 1))
-        blocks.append((content['description'], 27, INK, False, 9))
-    prepared = [(wrapped(text, size, 976, maximum, bold), size, color, bold) for text, size, color, bold, maximum in blocks]
-    cover = None
-    if request.get('cover'):
-        name = request['cover']
-        if not isinstance(name, str) or Path(name).name != name:
-            raise ValueError('HEYBOX_IMAGE_PATH_REJECTED')
-        path = root / name
-        if path.is_symlink() or path.resolve().parent != root:
-            raise ValueError('HEYBOX_IMAGE_PATH_REJECTED')
-        image_info(path)
-        with Image.open(path) as image:
-            if image.format == 'JPEG':
-                image.draft('RGB', (1952, 1000))
-            cover = ImageOps.exif_transpose(image).convert('RGB')
-            cover = ImageOps.fit(cover, (976, 450), method=Image.Resampling.LANCZOS)
-    y = 110 + (480 if cover else 0)
-    height = y + sum(int(size * 1.5) * len(lines) + 18 for lines, size, _, _ in prepared) + 125
-    if height > 3800:
-        raise ValueError('HEYBOX_RENDER_LIMIT')
-    canvas = Image.new('RGB', (1080, height), '#f6f8f5')
-    draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle((24, 24, 1056, height - 24), radius=24, fill='#ffffff')
-    draw_lines(canvas, wrapped('HEYBOX  ·  游戏分享', 26, 976, 1, True), 46, 26, GREEN, True)
-    if cover:
-        canvas.paste(cover, (52, 110))
-    for lines, size, color, bold in prepared:
-        y = draw_lines(canvas, lines, y, size, color, bold) + 18
-    draw.line((52, height - 104, 1028, height - 104), fill='#e4ebe5', width=2)
-    stamp = ''
-    try:
-        stamp = datetime.fromtimestamp(content.get('observedAt', 0), timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M') + ' UTC+8'
-    except (ValueError, TypeError, OverflowError):
-        pass
-    draw_lines(canvas, wrapped('资料来源：小黑盒  ·  ' + stamp, 21, 976, 1), height - 82, 21, MUTED)
-    canvas.save(root / 'card.png', optimize=False, compress_level=4)
-    return {'file': 'card.png'}
+        return self.pages()
 
 
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ('inspect', 'render'):
-        raise ValueError('HEYBOX_RENDER_INVALID')
-    print(json.dumps(image_info(sys.argv[2]) if sys.argv[1] == 'inspect' else render(sys.argv[2]), ensure_ascii=False))
+    shared.run_cli(Renderer, 'HEYBOX')
 
 
 if __name__ == '__main__':
@@ -206,4 +130,4 @@ if __name__ == '__main__':
         main()
     except Exception as error:
         print(type(error).__name__, file=sys.stderr)
-        sys.exit(1)
+        raise SystemExit(1)

@@ -38,7 +38,7 @@ test('Bilibili enrichment and actual video replies share the managed chat contex
     config: { model: 'synthetic-model', baseUrl: f.modelUrl, modelApi: 'openai-responses', memoryEnabled: false, replyProbability: 0,
       voiceEnabled: false, allowCommands: false, allowFileWrites: false } });
   const configuration = app.db.plugins.view(bot.id, 'bilibili');
-  app.db.plugins.update(bot.id, 'bilibili', { expectedRevision: configuration.revision, enabled: true, config: { autoVideo: true } });
+  app.db.plugins.update(bot.id, 'bilibili', { expectedRevision: configuration.revision, enabled: true, config: { videoAutoSend: true } });
   app.db.setDesiredState(bot.id, 'running'); app.db.setRuntime(bot.id, { state: 'starting' });
   await app.gateway.reconcile(); await f.waitFor(() => app.gateway.getConnectionStatus(connection.id).online, 'mock QQ login');
   await f.start('1001', { CONSOLE_URL: `http://${requestHost}:${port}`, BOT_INSTANCE_ID: bot.id, WORKER_TOKEN: bot.workerToken });

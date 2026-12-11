@@ -24,6 +24,7 @@ import { RunControlStreams } from './run-controls.js';
 import {isNapcatSendResult,NAPCAT_MEDIA_MAX_BYTES,type NapcatSendResult} from '../transport-protocol.js';
 import type {PluginRunnerResult} from '../plugin-contract.js';
 import { contentPlugin } from '../plugin-system/registry.js';
+import { PLUGIN_MEDIA_POLICY } from './plugins.js';
 import type { MonitorResource } from '../activity-contract.js';
 import type { ActivityOwner } from './activities.js';
 import { beginActivity, withActivityReporter } from '../activity.js';
@@ -395,7 +396,7 @@ export async function createConsole(options:ConsoleOptions){
    if(type!=='video'&&type!=='image'||typeof role!=='string'||!['video','content','live_preview','cover','avatar','emoji','presentation'].includes(role)||key!==undefined&&(typeof key!=='string'||!/^[A-Za-z0-9_-]{1,100}$/u.test(key))||job.operation==='prepare'&&(type!=='image'||key===undefined))throw new Error('插件媒体上传类型无效');
    const bot=db.getBot(job.botId)!;
    const maxBytes=type==='image'?Math.min(bot.config.imageMaxMiB*1024*1024,NAPCAT_MEDIA_MAX_BYTES):policy.maxAssetBytes;
-   const assetId=await db.pluginAssets.upload(pluginAssetsRoot,job.botId,req.body as Readable,{maxBytes,cacheMaxBytes:policy.cacheMaxBytes,cacheHours:policy.cacheHours,type});
+   const assetId=await db.pluginAssets.upload(pluginAssetsRoot,job.botId,req.body as Readable,{maxBytes,cacheMaxBytes:policy.cacheMaxBytes??PLUGIN_MEDIA_POLICY.cacheMaxBytes,cacheHours:policy.cacheHours??PLUGIN_MEDIA_POLICY.cacheHours,type});
    db.plugins.attachAsset(req.params.jobId,lease,assetId,typeof key==='string'?key:'video',type,role);return {assetId};
  });
  app.get<{Params:{connectionId:string};Querystring:{expires?:string;signature?:string}}>('/internal/plugin-media-probe/:connectionId',async(req,reply)=>{

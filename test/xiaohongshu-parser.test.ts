@@ -107,3 +107,19 @@ test('网络和响应体读取失败可以重试，取消保留原原因', async
   const cancelled = new Error('cancelled by caller');
   await assert.rejects(fetchXiaohongshuNote(resource, async () => new Response(), AbortSignal.abort(cancelled)), cancelled);
 });
+
+test('清理正文话题标记和 og:title 站点后缀，并保留作者 ID 与头像', () => {
+  const avatar = 'https://sns-avatar-qc.xhscdn.com/avatar/demo.jpg';
+  const userId = '5f1234567890abcdef123456';
+  const state = hydration({ note: { noteDetailMap: {
+    [id]: { note: { type: 'normal', title: '周末探店', desc: '很好吃 #美食推荐[话题]# #咖啡[话题]#',
+      user: { userId, nickname: '作者名', avatar }, imageList: [{ urlDefault: image }] } },
+  } } });
+  const note = parseXiaohongshuNote(state, resource);
+  assert.equal(note.description, '很好吃 #美食推荐 #咖啡');
+  assert.equal(note.authorId, userId);
+  assert.equal(note.avatar, avatar);
+  const og = parseXiaohongshuNote(`<meta property="og:url" content="${canonical}"><meta property="og:title" content="分享标题 - 小红书"><meta property="og:description" content="摘要 #日常[话题]#"><meta property="og:video" content="https://sns-video-al.xhscdn.com/v.mp4"><meta property="og:image" content="${image}">`, resource);
+  assert.equal(og.title, '分享标题');
+  assert.equal(og.description, '摘要 #日常');
+});

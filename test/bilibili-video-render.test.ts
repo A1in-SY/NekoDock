@@ -10,7 +10,7 @@ import { preparePresentation, type BilibiliRun } from '../src/plugins/bilibili/p
 import { pluginSourceImageIds } from '../src/plugin-images.js';
 import type { PluginContent, PluginRunnerJob } from '../src/plugin-system/contracts.js';
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const resource = normalizeBilibiliResource('https://www.bilibili.com/video/BV1xx411c7mD?p=2')!;
 const signal = () => new AbortController().signal;
 const content = (): PluginContent => ({ type: 'video', platform: 'bilibili', resourceId: resource.id, url: resource.url,
@@ -94,10 +94,10 @@ for size in (40,30):
 for i in pages[0]:
  if i['kind']=='line':assert sum(t['width'] for t in i['tokens'])<=976
 picture=next(i for i in pages[0] if i['kind']=='image')
-assert picture['height']-20==720 and picture['width']==360
-metadata=''.join(t.get('value','') for i in pages[0] if i['kind']=='line' and i['size']==25 for t in i['tokens'])
+assert picture['height']-picture['pad_bottom']==760 and picture['width']==380
+metadata=''.join(t.get('value','') for i in pages[0] if i['kind']=='line' and i['size']==24 for t in i['tokens'])
 assert metadata=='时长 01:02:03 · P2'
-assert module.stamp(1700000000)=='2023-11-15 06:13 UTC+8'
+assert module.shared.stamp(1700000000)=='2023-11-15 06:13 UTC+8'
 # Build a fresh renderer: render() computes the plan once itself.
 r=module.Renderer({'content':content,'paths':{'cover':str(cover)},'maxPages':1},root)
 files=r.render()
@@ -106,8 +106,8 @@ minimal=dict(content);minimal.update(title='Only a title',description='',blocks=
 m=module.Renderer({'content':minimal,'paths':{},'maxPages':1},root)
 minimal_pages=m.plan()
 assert len(minimal_pages)==1 and not any(i['kind']=='image' for i in minimal_pages[0])
-assert not any(i['kind']=='line' and i['size']==25 for i in minimal_pages[0])
-print(json.dumps({'files':files,'dimensions':dimensions,'ratio':(picture['height']-20)/picture['width']}))
+assert not any(i['kind']=='line' and i['size']==24 for i in minimal_pages[0])
+print(json.dumps({'files':files,'dimensions':dimensions,'ratio':(picture['height']-picture['pad_bottom'])/picture['width']}))
 `, root, 'src/plugins/bilibili/render/card.py'], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, maxBuffer: 1024 * 1024 });
   assert.equal(result.status, 0, result.stderr);
   const value = JSON.parse(result.stdout); assert.deepEqual(value.files, ['card-0.png']);
@@ -121,9 +121,9 @@ import importlib.util,json,pathlib,sys
 from PIL import Image,ImageDraw,ImageChops
 root=pathlib.Path(sys.argv[1]);spec=importlib.util.spec_from_file_location('renderer',sys.argv[2])
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-avatar=Image.new('RGBA',(76,76),'#e66b91');ImageDraw.Draw(avatar).ellipse((29,29,47,47),fill=(0,0,0,0))
+avatar=Image.new('RGBA',(72,72),'#e66b91');ImageDraw.Draw(avatar).ellipse((26,26,46,46),fill=(0,0,0,0))
 avatar.save(root/'avatar.png')
-headers=[];calls=[];original=module.label
+headers=[];calls=[];original=module.shared.label
 def label(*args,**kwargs):
  calls.append((args[1],args[2],args[3],kwargs.get('max_width')))
  return original(*args,**kwargs)
@@ -132,23 +132,25 @@ for kind in ('video','post','live'):
  content={'type':kind,'author':'Long author name\n'*80,'publishedAt':1700000000,
   'authorAvatar':{'assetKey':'avatar'},'live':{'roomId':'10001'}}
  renderer=module.Renderer({'content':content,'paths':{'avatar':str(root/'avatar.png')}},root)
- canvas=Image.new('RGB',(1080,235),'white');renderer.draw_author(canvas)
- assert canvas.getpixel((52,116))==(255,255,255),'Avatar corners must be clipped to a circle'
- assert canvas.getpixel((90,154))==(255,255,255),'Transparent avatar pixels must preserve the background'
- assert canvas.getpixel((90,120))==(230,107,145),'Opaque avatar pixels must retain their color'
- name=canvas.crop((147,100,1080,162))
+ canvas=Image.new('RGB',(1080,220),'white');renderer._draw_first_page_header(canvas,ImageDraw.Draw(canvas))
+ assert canvas.getpixel((52,98))==(255,255,255),'Avatar corners must be clipped to a circle'
+ assert canvas.getpixel((88,134))==(255,255,255),'Transparent avatar pixels must preserve the background'
+ assert canvas.getpixel((88,106))==(230,107,145),'Opaque avatar pixels must retain their color'
+ name=canvas.crop((140,94,1080,142))
  box=ImageChops.difference(name,Image.new('RGB',name.size,'white')).getbbox()
- assert box and box[2]<=881,'The author name must fit the shared header width'
+ assert box and box[2]<=888,'The author name must fit the shared header width'
  headers.append(name.tobytes())
  name_call,sub_call=calls[-2:]
- assert name_call==('Long author name '*79+'Long author name',147,116,881)
- assert sub_call[1:]==(147,162,881)
+ assert name_call==('Long author name '*79+'Long author name',140,100,888)
+ assert sub_call[1:]==(140,142,888)
  assert sub_call[0]==('直播间 10001' if kind=='live' else '2023-11-15 06:13 UTC+8')
 assert headers[0]==headers[1]==headers[2],'The author row must use identical placement and typography across content types'
 for kind in ('video','post','live'):
- renderer=module.Renderer({'content':{'type':kind,'author':'  \n ','live':{'roomId':'10001'}}},root)
- renderer.draw_author(Image.new('RGB',(1080,235),'white'))
- assert calls[-2]==('哔哩哔哩',52,116,976),'Missing avatars and names must share the same fallback layout'
+ before=len(calls)
+ renderer=module.Renderer({'content':{'type':kind,'author':'  \n ','publishedAt':1700000000,'live':{'roomId':'10001'}}},root)
+ canvas=Image.new('RGB',(1080,220),'white');renderer._draw_first_page_header(canvas,ImageDraw.Draw(canvas))
+ added=calls[before:]
+ assert ('哔哩哔哩',52,100,976) in added,'Missing avatars and names must share the same fallback layout'
 print(json.dumps({'types':3,'circularAlpha':True,'sharedAuthorRow':True}))
 `, root, 'src/plugins/bilibili/render/card.py'], { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, maxBuffer: 1024 * 1024 });
   assert.equal(result.status, 0, result.stderr);

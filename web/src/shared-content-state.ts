@@ -27,17 +27,18 @@ export function sharedContentTime(value: unknown): number | undefined {
 }
 
 export function sharedContentKind(value: unknown, platform?: unknown): string {
-  return value === 'post' ? (platform === 'xiaohongshu' ? '图文' : '动态') : value === 'live' ? '直播' : value === 'article' ? '文章' : value === 'game' ? '游戏' : '视频';
+  return value === 'post' ? (platform === 'xiaohongshu' ? '图文' : platform === 'heybox' ? '帖子' : '动态') : value === 'live' ? '直播' : value === 'article' ? '文章' : value === 'game' ? '游戏' : '视频';
 }
 
 export function sharedContentPlatform(value: unknown): string | undefined {
   return value === 'bilibili' ? '哔哩哔哩' : value === 'heybox' ? '小黑盒' : value === 'douyin' ? '抖音' : value === 'xiaohongshu' ? '小红书' : undefined;
 }
 
-export function sharedImageCaption(contentType: unknown, role: unknown): string {
+export function sharedImageCaption(contentType: unknown, role: unknown, platform?: unknown): string {
   if (role === 'presentation') return contentType === 'game' ? '游戏资料卡片' : '分享卡片';
   if (role === 'cover') return contentType === 'game' ? '游戏封面' : contentType === 'video' ? '视频封面' : '封面';
-  return contentType === 'post' ? '动态配图' : contentType === 'game' ? '游戏图片' : '分享图片';
+  if (contentType === 'post') return platform === 'xiaohongshu' ? '笔记配图' : platform === 'heybox' ? '帖子配图' : '动态配图';
+  return contentType === 'game' ? '游戏图片' : '分享图片';
 }
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

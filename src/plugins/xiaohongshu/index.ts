@@ -16,27 +16,33 @@ export default function createPlugin(manifest: PluginManifest): ContentPluginDef
     validateContent: validateXiaohongshuContent,
     contentText: xiaohongshuContentText,
     failureContent: (source, error) => ({
-      type: 'post', platform: 'xiaohongshu', resourceId: source.id, url: publicXiaohongshuUrl(source.url),
-      title: '小红书笔记', retrieval: { status: 'failed', error },
+      type: 'post',
+      platform: 'xiaohongshu',
+      resourceId: source.id,
+      url: publicXiaohongshuUrl(source.url),
+      title: '小红书笔记',
+      retrieval: { status: 'failed', error },
     }),
     errorText: () => '小红书笔记资料获取失败，请查看原始分享。',
     missingResourceText: '请提供小红书笔记分享链接。',
     shouldProcess(config) {
       const settings = validateXiaohongshuConfig(config);
-      return settings.postEnhance || settings.postDisplay !== 'off' || settings.videoEnhance || settings.videoAutoSend;
+      return settings.postEnhance || settings.postDisplay !== 'off'
+        || settings.videoEnhance || settings.videoDisplay !== 'off' || settings.videoAutoSend;
     },
     policy(config) {
       const settings = validateXiaohongshuConfig(config);
-      return {
-        timeoutSeconds: settings.timeoutSeconds, waitSeconds: settings.waitSeconds,
-        maxAssetBytes: Math.max(settings.postMaxImageMiB, settings.videoMaxMiB) * MIB,
-        cacheMaxBytes: settings.cacheMaxMiB * MIB, cacheHours: settings.cacheHours,
-      };
+      return { timeoutSeconds: settings.timeoutSeconds, maxAssetBytes: settings.videoMaxMiB * MIB };
     },
     summarize(source, content) {
       const resource = normalizeXiaohongshuResource(content?.url ?? source?.url ?? '');
       if (!resource) return;
-      return { id: resource.id, url: publicXiaohongshuUrl(resource.url), title: content?.title ?? source?.title, author: content?.author };
+      return {
+        id: resource.id,
+        url: publicXiaohongshuUrl(resource.url),
+        title: content?.title ?? source?.title,
+        author: content?.author,
+      };
     },
     afterResolve(_command, source, config, content) {
       if (content.retrieval.status === 'failed') return { provideContext: false };
@@ -44,14 +50,20 @@ export default function createPlugin(manifest: PluginManifest): ContentPluginDef
       const mediaResource = { ...source, id: content.resourceId };
       if (content.type === 'video') {
         const withinDuration = content.durationSeconds === undefined || content.durationSeconds <= settings.videoMaxDurationSeconds;
-        return { provideContext: settings.videoEnhance, download: settings.videoAutoSend && withinDuration ? mediaResource : undefined };
+        return {
+          provideContext: settings.videoEnhance,
+          ...(settings.videoDisplay === 'card'
+            ? { prepare: { mode: 'card' as const, provideContext: settings.videoEnhance, resource: mediaResource } }
+            : {}),
+          ...(settings.videoAutoSend && withinDuration ? { download: mediaResource } : {}),
+        };
       }
-      const hasImages = content.blocks?.some(block => block.type === 'image');
-      const prepare = settings.postDisplay !== 'off' || (settings.postEnhance && hasImages);
+      const hasImages = content.blocks?.some(block => block.type === 'image') ?? false;
+      const needsPrepare = settings.postDisplay !== 'off' || (settings.postEnhance && hasImages);
       return {
         provideContext: settings.postEnhance,
-        ...(prepare ? {
-          prepare: { mode: settings.postDisplay === 'off' ? 'none' : settings.postDisplay, provideContext: settings.postEnhance, resource: mediaResource },
+        ...(needsPrepare ? {
+          prepare: { mode: settings.postDisplay === 'off' ? 'none' as const : settings.postDisplay, provideContext: settings.postEnhance, resource: mediaResource },
         } : {}),
       };
     },

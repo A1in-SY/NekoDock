@@ -1,31 +1,23 @@
-import type { PluginContent, PluginResource } from '../../plugin-system/contracts.js';
+import type { PluginResource } from '../../plugin-system/contracts.js';
 
 export interface BilibiliConfig extends Record<string, unknown> {
-  enhance: boolean;
-  subtitles: boolean;
+  videoEnhance: boolean;
   videoDisplay: 'off' | 'card';
-  autoVideo: boolean;
-  dynamicEnhance: boolean;
-  dynamicDisplay: 'off' | 'original' | 'card';
+  videoAutoSend: boolean;
+  videoSubtitles: boolean;
+  postEnhance: boolean;
+  postDisplay: 'off' | 'original' | 'card';
   liveEnhance: boolean;
   liveDisplay: 'off' | 'original' | 'card';
-  maxDurationSeconds: number;
-  maxMiB: number;
-  maxHeight: number;
+  videoMaxDurationSeconds: number;
+  videoMaxResolution: number;
+  videoMaxMiB: number;
+  postMaxImages: number;
   timeoutSeconds: number;
-  waitSeconds: number;
-  cacheHours: number;
-  cacheMaxMiB: number;
   cookie?: string;
 }
 
 export interface BilibiliResource extends PluginResource {
   kind: 'video' | 'post' | 'live' | 'short';
   part?: number;
-}
-
-export interface BilibiliContent extends PluginContent {
-  type: 'video';
-  platform: 'bilibili';
-  part: number;
 }

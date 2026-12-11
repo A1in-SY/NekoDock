@@ -20,7 +20,7 @@ bili_script=script.parents[2]/'bilibili'/'render'/'card.py'
 spec=importlib.util.spec_from_file_location('bilibili_renderer',bili_script)
 bili=importlib.util.module_from_spec(spec);spec.loader.exec_module(bili)
 cover=root/'cover.png';Image.new('RGB',(400,800),'#13579b').save(cover)
-avatar=root/'avatar.png';photo=Image.new('RGBA',(76,76),'#e66b91');ImageDraw.Draw(photo).ellipse((29,29,47,47),fill=(0,0,0,0));photo.save(avatar)
+avatar=root/'avatar.png';photo=Image.new('RGBA',(72,72),'#e66b91');ImageDraw.Draw(photo).ellipse((26,26,46,46),fill=(0,0,0,0));photo.save(avatar)
 base={'type':'video','platform':'douyin','resourceId':'video:100001','url':'https://www.douyin.com/video/100001',
  'title':'发布文案 👂 👍🏽 👨‍👩‍👧‍👦 🇨🇳','description':'发布文案 👂 👍🏽 👨‍👩‍👧‍👦 🇨🇳',
  'author':'Synthetic 作者','publishedAt':1700000000,'durationSeconds':42.1,'part':2,
@@ -33,8 +33,8 @@ assert len(pages)==1 and renderer.max_pages==1
 caption=''.join(t.get('value','') for i in items if i['kind']=='line' and i['size']==34 for t in i['tokens'])
 assert caption==base['description'],'Caption must appear once even when title equals description'
 assert not any(i['kind']=='line' and i['size'] in (30,40) for i in items)
-picture=next(i for i in items if i['kind']=='image');assert picture['width']==440 and picture['height']-20==880
-metadata=''.join(t.get('value','') for i in items if i['kind']=='line' and i['size']==25 for t in i['tokens'])
+picture=next(i for i in items if i['kind']=='image');assert picture['width']==440 and picture['height']-picture['pad_bottom']==880
+metadata=''.join(t.get('value','') for i in items if i['kind']=='line' and i['size']==24 for t in i['tokens'])
 assert metadata=='时长 00:43','Douyin has no Bilibili part label'
 long={**base,'title':'A shortened title','description':'这是完整发布文案，保留 Unicode 👍🏽 和换行。\n'*1000,'author':'非常长的作者🐻\n'*60}
 long_renderer=module.Renderer({**request,'content':long},root);long_items=long_renderer.plan()[0]
@@ -45,30 +45,28 @@ assert 'A shortened title' not in ''.join(t.get('value','') for i in lines for t
 # Plain author headers share the exact typography, coordinates and alpha handling.
 author_rows=[]
 for model in (module,bili):
- canvas=Image.new('RGB',(1080,235),'white');model.Renderer(request,root).draw_author(canvas)
- assert canvas.getpixel((52,116))==(255,255,255)
- assert canvas.getpixel((90,154))==(255,255,255)
- assert canvas.getpixel((90,120))==(230,107,145)
- author_rows.append(canvas.tobytes())
+ canvas=Image.new('RGB',(1080,220),'white');model.Renderer(request,root)._draw_first_page_header(canvas,ImageDraw.Draw(canvas))
+ assert canvas.getpixel((52,98))==(255,255,255)
+ assert canvas.getpixel((88,134))==(255,255,255)
+ assert canvas.getpixel((88,106))==(230,107,145)
+ author_rows.append(canvas.crop((52,98,1028,175)).tobytes())
 assert author_rows[0]==author_rows[1]
 # Emoji names are bounded and use a color glyph when the installed font supports it.
-canvas=Image.new('RGB',(1080,235),'white');module.Renderer({**request,'content':long},root).draw_author(canvas)
-name=canvas.crop((147,100,1080,162));box=ImageChops.difference(name,Image.new('RGB',name.size,'white')).getbbox()
-assert box and box[2]<=881
-if module.shared.emoji_picture('🐻',34):
- emoji_canvas=Image.new('RGB',(1080,235),'white')
- module.Renderer({**request,'content':{**base,'author':'🐻'}},root).draw_author(emoji_canvas)
- colors=emoji_canvas.crop((147,116,190,162)).getdata()
+canvas=Image.new('RGB',(1080,220),'white');module.Renderer({**request,'content':long},root)._draw_first_page_header(canvas,ImageDraw.Draw(canvas))
+name=canvas.crop((140,94,1080,142));box=ImageChops.difference(name,Image.new('RGB',name.size,'white')).getbbox()
+assert box and box[2]<=888
+if module.shared.emoji_picture('🐻',32):
+ emoji_canvas=Image.new('RGB',(1080,220),'white')
+ module.Renderer({**request,'content':{**base,'author':'🐻'}},root)._draw_first_page_header(emoji_canvas,ImageDraw.Draw(emoji_canvas))
+ colors=emoji_canvas.crop((140,96,184,142)).getdata()
  assert any(max(rgb)-min(rgb)>40 for rgb in colors),'Author emoji must be colored rather than a missing glyph'
 # Missing optional fields still produce one text card with no false image or duration.
 minimal={**base,'title':'Only a caption','description':'','author':'','blocks':[]}
 for key in ('authorAvatar','publishedAt','durationSeconds'):minimal.pop(key,None)
 minimal_request={'content':minimal,'paths':{},'maxPages':3}
 minimal_items=module.Renderer(minimal_request,root).plan()[0]
-assert not any(i['kind']=='image' or i['kind']=='line' and i['size']==25 for i in minimal_items)
-fallback=Image.new('RGB',(1080,235),'white');module.Renderer(minimal_request,root).draw_author(fallback)
-expected=Image.new('RGB',(1080,235),'white');module.shared.label(expected,'抖音',52,116,32,module.shared.INK,True,max_width=976)
-assert fallback.tobytes()==expected.tobytes()
+assert not any(i['kind']=='image' or i['kind']=='line' and i['size']==24 for i in minimal_items)
+assert module.Renderer(minimal_request,root).has_author_header()==False
 # The production CLI writes a single PNG within the request's directory.
 source=root/'render.json';source.write_text(json.dumps(request))
 completed=subprocess.run([sys.executable,str(script),'render',str(source)],capture_output=True,text=True)
@@ -76,7 +74,7 @@ assert completed.returncode==0,completed.stderr
 files=json.loads(completed.stdout)['files'];assert files==['card-0.png']
 with Image.open(root/files[0]) as card:
  assert card.format=='PNG' and card.width==1080 and card.height<2100
- assert card.getpixel((0,0))==(41,43,53) and card.getpixel((940,0))==(37,212,223) and card.getpixel((1040,0))==(254,44,85)
+ assert card.getpixel((0,0))==(36,39,49) and card.getpixel((940,0))==(37,212,223) and card.getpixel((1040,0))==(254,44,85)
  dimensions=card.size
  # The whole portrait remains visible; both top and bottom corners of its color area exist.
  rgb=card.convert('RGB');mask=None

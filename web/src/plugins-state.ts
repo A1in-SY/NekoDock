@@ -31,7 +31,6 @@ export const pluginInspectionOutcomeLabels: Record<string, string> = {
 
 const pluginInspectionReasonLabels: Record<string, string> = {
   NO_IMAGES: '转发中没有可检查的图片',
-  RATIO_NOT_EXCEEDED: '含图消息占比未超过阈值',
   IMAGE_COUNT_BELOW_THRESHOLD: '图片数量未达到检查门槛',
   FORWARD_INCOMPLETE: '转发结构未完整展开，已跳过检查',
   PARTIAL_IMAGE_COVERAGE: '部分样本未完成检查',
@@ -96,7 +95,7 @@ export function filterPluginJobs(jobs: PluginJobView[], query: string, filter: P
     const text = [job.id, job.sourceMessageId, job.resource?.title, job.resource?.id, job.resource?.author, job.resource?.url,
       job.commandName, job.command, job.commandExecution?.input, job.commandExecution?.summary, job.commandExecution?.text,
       ...(job.commandExecution?.details.flatMap(detail => [detail.label, detail.value]) ?? []),
-      ...(job.inspection ? [pluginRecordTitle(job), job.inspection.reason, job.inspection.reason && pluginInspectionReasonText(job.inspection.reason), pluginInspectionPercent(job.inspection.ratioPercent),
+      ...(job.inspection ? [pluginRecordTitle(job), job.inspection.reason, job.inspection.reason && pluginInspectionReasonText(job.inspection.reason),
         ...(job.inspection.scores?.map(score => score.sourceKey) ?? []),
         ...(job.inspection.failures?.flatMap(failure => [failure.sourceKey, failure.code, pluginInspectionReasonText(failure.code), failure.httpStatus]) ?? [])] : [])]
       .filter(Boolean).join(' ').toLocaleLowerCase();
@@ -153,6 +152,23 @@ export function pluginFieldGroups(manifest: PluginManifest) {
 }
 
 export type PluginFieldEntry = [string, NonNullable<PluginManifest['configSchema']>['properties'][string]];
+
+export function pluginCatalogSummary(manifest: PluginManifest): string {
+  if (isForwardInspectionPlugin(manifest)) return '转发图片检查';
+  const parts: string[] = [];
+  const kindLabels: Record<string, string> = {
+    video: '视频',
+    post: manifest.id === 'xiaohongshu' ? '图文' : manifest.id === 'heybox' ? '帖子' : '动态',
+    live: '直播',
+    game: '游戏',
+    article: '文章',
+  };
+  for (const type of manifest.resourceTypes) {
+    if (kindLabels[type]) parts.push(kindLabels[type]!);
+  }
+  if (manifest.commands.length > 0) parts.push(`${manifest.commands.length} 个指令`);
+  return parts.join(' · ') || '内容增强';
+}
 
 export function pluginFieldRows(fields: PluginFieldEntry[]) {
   const roots = fields.filter(([, field]) => !field.parent || !fields.some(([key]) => key === field.parent));

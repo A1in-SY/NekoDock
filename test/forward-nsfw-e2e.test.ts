@@ -94,7 +94,6 @@ test('forward NSFW notification quotes the real outer message while chat is busy
   assert.equal(turns, 1, 'inspection does not wake another main-model turn');
   assert.equal(s.jobs()[0]!.inspection!.imageCount, 2);
   assert.equal(s.jobs()[0]!.inspection!.messageCount, 2, 'a nested forward wrapper is not a third message');
-  assert.equal(s.jobs()[0]!.inspection!.ratioPercent, 100);
   assert.equal(s.jobs()[0]!.inspection!.outcome, 'detected');
   assert.equal(notifications(f.outgoing)[0]!.params.message.find(item => item.type === 'reply')?.data.id, 'forward-check');
   await f.waitFor(() => f.read('1001', db => db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE origin='plugin' AND text=?").get(warning)!.n) === 1, 'the actual reminder ACK is recorded while the model remains busy');

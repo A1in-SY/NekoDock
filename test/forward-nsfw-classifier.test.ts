@@ -44,13 +44,8 @@ test('forward NSFW configuration validates boundaries, normalizes endpoint and p
   for (const baseUrl of ['file:///tmp/image', 'https://user:pass@example.test/v1', 'https://example.test/v1?key=synthetic', 'https://example.test/v1#fragment', 'https://example.test/v1/systemone/']) assert.throws(() => validateForwardNsfwConfig({baseUrl}));
 });
 
-test('legacy percentage settings adopt the default image count while preserving classifier settings', () => {
-  const {minImages: _minimum, ...legacy} = {...config, maxImages: 8, nsfwThresholdPercent: 90, timeoutSeconds: 30};
-  const migrated = validateForwardNsfwConfig({...legacy, imageRatioPercent: 60});
-  assert.deepEqual(migrated, {...legacy, minImages: 1});
-  assert.equal('imageRatioPercent' in migrated, false);
-  assert.equal(validateForwardNsfwConfig({minImages: 3}, migrated).minImages, 3);
-  assert.equal(validateForwardNsfwConfig({imageRatioPercent: 100}, {...migrated, minImages: 3}).minImages, 3);
+test('removed legacy imageRatioPercent field is rejected as unknown', () => {
+  assert.throws(() => validateForwardNsfwConfig({ imageRatioPercent: 60 }), /未知/u);
 });
 
 test('Jev image preparation preserves the existing chat profile and meets both image contracts', async () => {

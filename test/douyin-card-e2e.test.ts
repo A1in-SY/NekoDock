@@ -83,7 +83,7 @@ for (const scenario of [
         supportsImages: true, supportsReasoning: false, voiceEnabled: false, allowCommands: false, allowFileWrites: false } });
     assert.equal(app.db.plugins.view(bot.id, 'douyin').config.videoDisplay, 'off');
     app.db.plugins.update(bot.id, 'douyin', { expectedRevision: 0, enabled: true,
-      config: { enhance: scenario.enhance, autoVideo: scenario.duration > 300 || scenario.video !== 'off', videoDisplay: 'card' } });
+      config: { videoEnhance: scenario.enhance, videoAutoSend: scenario.duration > 300 || scenario.video !== 'off', videoDisplay: 'card' } });
     app.db.setDesiredState(bot.id, 'running'); app.db.setRuntime(bot.id, { state: 'starting' });
     await app.gateway.reconcile();
     await f.waitFor(() => app.gateway.getConnectionStatus(connection.id).online, 'mock NapCat login');

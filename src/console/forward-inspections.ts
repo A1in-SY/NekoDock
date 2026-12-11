@@ -70,7 +70,7 @@ export class ConsoleForwardInspections {
     if (count.n >= 1000) return null;
     const id = randomUUID(), expiresAt = now + Math.min(10 * 60_000, 120_000 + Math.ceil(config.maxImages / 2) * config.timeoutSeconds * 1000);
     const data: InspectionData = {resolved: false, connectionId: bot.connectionId, accountId, samples: [],
-      view: {messageCount: 0, imageMessageCount: 0, imageCount: 0, ratioPercent: 0, sampledCount: 0, checkedCount: 0, structuralComplete: false, outcome: 'pending'}};
+      view: {messageCount: 0, imageMessageCount: 0, imageCount: 0, sampledCount: 0, checkedCount: 0, structuralComplete: false, outcome: 'pending'}};
     this.db.prepare(`INSERT INTO plugin_jobs(id,bot_id,plugin_id,source_message_id,operation,resource_key,resource_cipher,config_revision,command_kind,automatic,state,created_at,expires_at,inspection_cipher)
       VALUES(?,?,?,?,'inspect','forward',?,?,'inspect',1,'resolving',?,?,?)`)
       .run(id, botId, FORWARD_NSFW_PLUGIN, messageId, this.host.encrypt(null), conf.revision, now, expiresAt, this.host.encrypt(data));
@@ -82,11 +82,10 @@ export class ConsoleForwardInspections {
     const data = this.data(row), config = this.config(row);
     data.resolved = true;
     data.samples = summary.samples.map(({sourceKey, attachmentId}) => ({sourceKey, ...(attachmentId ? {attachmentId} : {})}));
-    const ratioPercent = summary.messageCount ? summary.imageMessageCount * 100 / summary.messageCount : 0;
     const reason = !config ? 'PLUGIN_CONFIGURATION_CHANGED' : !summary.structuralComplete ? 'FORWARD_INCOMPLETE'
       : !summary.imageCount ? 'NO_IMAGES' : summary.imageCount < config.minImages ? 'IMAGE_COUNT_BELOW_THRESHOLD' : undefined;
     data.view = {messageCount: summary.messageCount, imageMessageCount: summary.imageMessageCount, imageCount: summary.imageCount,
-      structuralComplete: summary.structuralComplete, ratioPercent, sampledCount: summary.samples.length, checkedCount: 0,
+      structuralComplete: summary.structuralComplete, sampledCount: summary.samples.length, checkedCount: 0,
       outcome: reason ? 'skipped' : 'pending', ...(reason ? {reason} : {})};
     this.db.prepare('UPDATE plugin_jobs SET inspection_cipher=?,state=?,finished_at=? WHERE id=?')
       .run(this.host.encrypt(data), reason ? 'completed' : 'queued', reason ? Date.now() : null, id);

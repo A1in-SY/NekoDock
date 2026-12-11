@@ -20,7 +20,7 @@ for (const failure of ['prepare', 'delivery'] as const) {
     t.after(async () => { db.close(); await rm(root, { recursive: true, force: true }); });
     const bot = db.createBot({ name: 'Synthetic bot', targetType: 'group', targetId: '1001', config: {} });
     db.setDesiredState(bot.id, 'running');
-    db.plugins.update(bot.id, 'bilibili', { expectedRevision: 0, enabled: true, config: { videoDisplay: 'card', autoVideo: true } });
+    db.plugins.update(bot.id, 'bilibili', { expectedRevision: 0, enabled: true, config: { videoDisplay: 'card', videoAutoSend: true } });
     db.plugins.register(bot.id, { message_id: 'source', message: [{ type: 'text', data: { text: url } }] });
     db.plugins.sync(bot.id, { bindings: [{ messageId: 'source', conversationId: 'conversation' }], conversationId: 'conversation' });
     const resolve = db.plugins.claim()!; assert.equal(resolve.operation, 'resolve');

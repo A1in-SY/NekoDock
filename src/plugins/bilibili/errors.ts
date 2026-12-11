@@ -2,8 +2,8 @@ import { PluginExecutionError } from '../../plugin-system/contracts.js';
 
 export class BilibiliError extends PluginExecutionError {}
 
-export function bilibiliError(error: unknown): BilibiliError {
-  if (error instanceof BilibiliError) return error;
+export function bilibiliError(error: unknown): PluginExecutionError {
+  if (error instanceof PluginExecutionError) return error;
   const s = error instanceof Error ? error.message : String(error);
   if (/\b412\b/u.test(s)) return new BilibiliError('BILIBILI_HTTP_412');
   if (/\b401\b|login|log in|登录|premium|permission|members.only/iu.test(s)) return new BilibiliError('BILIBILI_LOGIN_REQUIRED');

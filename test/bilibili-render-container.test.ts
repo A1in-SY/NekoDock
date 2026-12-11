@@ -18,16 +18,16 @@ for name,color,size in [('portrait.png','#13579b',(400,800)),('preview.png','#24
  Image.new('RGB',size,color).save(root/name)
 script='/app/dist/src/plugins/bilibili/render/card.py'
 spec=importlib.util.spec_from_file_location('renderer',script);renderer=importlib.util.module_from_spec(spec);spec.loader.exec_module(renderer)
-alpha_avatar=Image.new('RGBA',(76,76),'#e66b91');ImageDraw.Draw(alpha_avatar).ellipse((29,29,47,47),fill=(0,0,0,0));alpha_avatar.save(root/'avatar-alpha.png')
+alpha_avatar=Image.new('RGBA',(72,72),'#e66b91');ImageDraw.Draw(alpha_avatar).ellipse((26,26,46,46),fill=(0,0,0,0));alpha_avatar.save(root/'avatar-alpha.png')
 author_rows=[]
 for kind in ('video','post','live'):
  content={'type':kind,'author':'Synthetic long author\n'*80,'publishedAt':1700000000,'authorAvatar':{'assetKey':'alpha'},'live':{'roomId':'10001'}}
- canvas=Image.new('RGB',(1080,235),'white');renderer.Renderer({'content':content,'paths':{'alpha':str(root/'avatar-alpha.png')}},root).draw_author(canvas)
- assert canvas.getpixel((52,116))==(255,255,255)
- assert canvas.getpixel((90,154))==(255,255,255)
- assert canvas.getpixel((90,120))==(230,107,145)
- name=canvas.crop((147,100,1080,162));box=ImageChops.difference(name,Image.new('RGB',name.size,'white')).getbbox()
- assert box and box[2]<=881
+ canvas=Image.new('RGB',(1080,220),'white');renderer.Renderer({'content':content,'paths':{'alpha':str(root/'avatar-alpha.png')}},root)._draw_first_page_header(canvas,ImageDraw.Draw(canvas))
+ assert canvas.getpixel((52,98))==(255,255,255)
+ assert canvas.getpixel((88,134))==(255,255,255)
+ assert canvas.getpixel((88,106))==(230,107,145)
+ name=canvas.crop((140,94,1080,142));box=ImageChops.difference(name,Image.new('RGB',name.size,'white')).getbbox()
+ assert box and box[2]<=888
  author_rows.append(name.tobytes())
 assert author_rows[0]==author_rows[1]==author_rows[2]
 paths={key:str(root/name) for key,name in fixture['paths'].items()}
@@ -56,6 +56,8 @@ large=subprocess.run([sys.executable,script,'inspect',str(root/'too-large.png'),
 long=dict(fixture['contents'][1]);long['blocks']=[{'type':'paragraph','text':'bounded paragraph\n'*700}]
 source=root/'too-long.json';source.write_text(json.dumps({'content':long,'paths':paths,'maxPages':3}))
 limit=subprocess.run([sys.executable,script,'render',str(source)],capture_output=True,text=True)
+limit_out=json.loads(limit.stdout) if limit.returncode==0 else {}
+limit_truncated=limit.returncode==0 and bool(limit_out.get('truncated')) and len(limit_out.get('files',[]))==3
 exif_checks=[]
 for orientation in (6,8):
  path=root/f'rotated-{orientation}.jpg';exif=Image.Exif();exif[274]=orientation
@@ -74,7 +76,7 @@ for orientation in (6,8):
    mask=match if mask is None else ImageChops.multiply(mask,match)
   box=mask.getbbox();ratio=(box[3]-box[1])/(box[2]-box[0]) if box else None
  exif_checks.append({'display':json.loads(inspected.stdout),'ratio':ratio})
-print(json.dumps({'results':results,'oversizedRejected':large.returncode!=0,'pageLimitRejected':limit.returncode!=0,'exifChecks':exif_checks,'sharedAuthorHeader':True,'circularAvatarAlpha':True}))
+print(json.dumps({'results':results,'oversizedRejected':large.returncode!=0,'pageLimitTruncated':limit_truncated,'exifChecks':exif_checks,'sharedAuthorHeader':True,'circularAvatarAlpha':True}))
 `;
 
 test('isolated plugin image renders synthetic posts, live previews and video cards with bounded dimensions',{skip:!image,timeout:90000},async t=>{
@@ -92,13 +94,13 @@ test('isolated plugin image renders synthetic posts, live previews and video car
  ]};
  await writeFile(join(fixture,'data.json'),JSON.stringify(data),{mode:0o644});
  const {stdout}=await execute('docker',['run','--rm','--name',name,'--network','none','--cpus','1','--memory','384m','--mount',`type=bind,src=${fixture},dst=/fixtures,readonly`,'--mount',`type=bind,src=${output},dst=/output`,'--entrypoint','python3',image!,'-c',bootstrap],{timeout:85000,maxBuffer:1024*1024});
- const value=JSON.parse(stdout) as {results:Array<{pages:Array<{width:number;height:number;ratio:number|null;format:string}>}>;oversizedRejected:boolean;pageLimitRejected:boolean;exifChecks:Array<{display:{width:number;height:number};ratio:number|null}>;sharedAuthorHeader:boolean;circularAvatarAlpha:boolean};
+ const value=JSON.parse(stdout) as {results:Array<{pages:Array<{width:number;height:number;ratio:number|null;format:string}>}>;oversizedRejected:boolean;pageLimitTruncated:boolean;exifChecks:Array<{display:{width:number;height:number};ratio:number|null}>;sharedAuthorHeader:boolean;circularAvatarAlpha:boolean};
  assert.equal(value.results.length,5);
  for(const result of value.results){assert.ok(result.pages.length>=1&&result.pages.length<=3);for(const page of result.pages){assert.equal(page.width,1080);assert.ok(page.height>200&&page.height<=6000);assert.equal(page.format,'PNG');}}
  assert.ok(Math.abs(value.results[0]!.pages[0]!.ratio!-2)<0.02,'Portrait aspect ratio must be preserved');
  for(const result of value.results.slice(3)){assert.equal(result.pages.length,1);assert.ok(result.pages[0]!.height<2400);}
  assert.ok(Math.abs(value.results[4]!.pages[0]!.ratio!-2)<0.02,'Video portrait cover must retain its complete aspect ratio');
- assert.equal(value.oversizedRejected,true);assert.equal(value.pageLimitRejected,true);
+ assert.equal(value.oversizedRejected,true);assert.equal(value.pageLimitTruncated,true);
  assert.equal(value.sharedAuthorHeader,true);assert.equal(value.circularAvatarAlpha,true);
  assert.equal(value.exifChecks.length,2);
  for(const check of value.exifChecks){assert.deepEqual(check.display,{width:80,height:160});assert.ok(check.ratio&&Math.abs(check.ratio-2)<0.02);}

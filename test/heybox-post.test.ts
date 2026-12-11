@@ -26,7 +26,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR
 async function directory(t: TestContext) { const path = await mkdtemp(join(tmpdir(), 'nekodock-post-test-')); t.after(() => rm(path, { recursive: true, force: true })); return path; }
 const job = (operation: PluginRunnerJob['operation'] = 'resolve'): PluginRunnerJob => ({ id: 'synthetic-job', lease: 'synthetic-lease', botId: 'synthetic-bot', pluginId: 'heybox', operation,
   resource: source(), config: { ...HEYBOX_DEFAULTS }, networkProxy: defaultNetworkProxy(), expiresAt: Date.now() + 60000 });
-const prepare = (content = parsePostDetail(detail(), source()), mode: 'card' | 'none' = 'card'): PluginRunnerJob => ({ ...job('prepare'), content,
+const prepare = (content = parsePostDetail(detail(), source()), mode: 'card' | 'original' | 'none' = 'card', configPatch: Record<string, unknown> = {}): PluginRunnerJob => ({ ...job('prepare'), content,
+  config: { ...HEYBOX_DEFAULTS, ...configPatch },
   resource: normalizeHeyboxPost(content.url)!, presentation: { mode, provideContext: true } });
 
 test('post shares, clean pages and QQ news cards normalize identities without share tracking fields', () => {
@@ -68,7 +69,7 @@ test('post parsing preserves text/image order and actual metadata while canonica
 });
 
 test('unsupported blocks, excess images/text and rejected images explicitly retain partial status', () => {
-  const many = parsePostDetail(detail(14), source()); assert.equal(many.blocks?.filter(b => b.type === 'image').length, POST_LIMITS.images);
+  const many = parsePostDetail(detail(16), source()); assert.equal(many.blocks?.filter(b => b.type === 'image').length, POST_LIMITS.images);
   assert.equal(many.retrieval.status, 'partial'); assert.match(postContentText(many), /超过处理上限/u); validatePostContent(many, source());
   const body = detail(); body.text = JSON.stringify([{ type: 'text', text: '长'.repeat(25000) }, { type: 'video' }, { type: 'img', url: 'https://127.0.0.1/private' }]);
   const partial = parsePostDetail(body, source()); assert.equal(partial.retrieval.status, 'partial'); assert.match(postContentText(partial), /配图未能取得/u); validatePostContent(partial, source());
@@ -79,13 +80,15 @@ test('unsupported blocks, excess images/text and rejected images explicitly reta
   assert.throws(() => validatePostContent({ ...content, blocks: [content.blocks![1], content.blocks![1]] }, source()));
 });
 
-test('post switches are independent of game switches and upgrade existing settings with defaults', () => {
+test('post switches are independent of game switches and support original, card and off modes', () => {
   const plugin = createPlugin({ id: 'heybox', name: 'Synthetic', required: false } as PluginManifest), content = parsePostDetail(detail(), source());
-  const settings = validateHeyboxConfig({ enhance: false, autoCard: false });
-  assert.equal(settings.postAutoCard, true); assert.equal(plugin.shouldProcess(settings), true); assert.equal(plugin.shouldProcess(settings, source()), true);
-  assert.equal(plugin.shouldProcess({ ...settings, postEnhance: false, postAutoCard: false }), false);
-  assert.deepEqual(plugin.afterResolve('share', source(), { ...settings, postEnhance: false }, content), { provideContext: false, prepare: { mode: 'card', provideContext: false } });
-  assert.deepEqual(plugin.afterResolve('share', source(), { ...settings, postAutoCard: false }, content), { provideContext: true, prepare: { mode: 'none', provideContext: true } });
+  const settings = validateHeyboxConfig({ gameEnhance: false, gameDisplay: 'off' });
+  assert.equal(settings.postDisplay, 'off'); assert.equal(settings.postEnhance, true);
+  assert.equal(plugin.shouldProcess(settings), true); assert.equal(plugin.shouldProcess(settings, source()), true);
+  assert.equal(plugin.shouldProcess({ ...settings, postEnhance: false, postDisplay: 'off' }), false);
+  assert.deepEqual(plugin.afterResolve('share', source(), { ...settings, postEnhance: false, postDisplay: 'card' }, content), { provideContext: false, prepare: { mode: 'card', provideContext: false } });
+  assert.deepEqual(plugin.afterResolve('share', source(), { ...settings, postEnhance: false, postDisplay: 'original' }, content), { provideContext: false, prepare: { mode: 'original', provideContext: false } });
+  assert.deepEqual(plugin.afterResolve('share', source(), { ...settings, postDisplay: 'off' }, content), { provideContext: true, prepare: { mode: 'none', provideContext: true } });
 });
 
 const rendering: HeyboxRun = async (_command, args, options) => {
@@ -103,11 +106,17 @@ test('post preparation caches images and avatar once, publishes presentation ass
   const path = result.files![0]!.path; await result.cleanup(); await assert.rejects(stat(path), { code: 'ENOENT' });
 });
 
-test('context-only preparation caches semantic images without rendering or sending cards', async t => {
+test('context-only and original post preparation skip rendering and preserve original images', async t => {
   const root = await directory(t); let requests = 0;
-  const result = await executeHeyboxJob(prepare(undefined, 'none'), root, signal(), { fetch: async () => { requests++; return new Response(png); },
-    run: async (_command, args) => { assert.equal(args[1], 'inspect'); return JSON.stringify({ width: 2, height: 3 }); } });
-  assert.equal(requests, 2); assert.deepEqual(result.outputs, []); assert.equal(result.files?.length, 2); await result.cleanup();
+  const noneResult = await executeHeyboxJob(prepare(undefined, 'none'), root, signal(), { fetch: async () => { requests++; return new Response(png); },
+    run: async () => assert.fail('No subprocess needed in none mode') });
+  assert.equal(requests, 2); assert.deepEqual(noneResult.outputs, []); assert.equal(noneResult.files?.length, 2); await noneResult.cleanup();
+
+  const origResult = await executeHeyboxJob(prepare(undefined, 'original'), root, signal(), { fetch: async () => new Response(png),
+    run: async () => assert.fail('No subprocess needed in original mode') });
+  assert.deepEqual(origResult.outputs?.map(o => o.kind), ['reply', 'image', 'image']);
+  assert.match(origResult.outputs?.[0]?.text ?? '', /UTC\+8/u);
+  assert.equal(origResult.files?.length, 2); await origResult.cleanup();
 });
 
 test('failed downloads reject hostile redirects and remain explicit; render failure retains available originals', async t => {
@@ -151,7 +160,7 @@ const pythonSite = spawnSync('python3', ['-c', 'import site;print(site.getusersi
 const actualRender: HeyboxRun = async (command, args, options) => (await promisify(execFile)(command, args,
   { cwd: options.cwd, env: { ...options.env, PYTHONPATH: pythonSite }, signal: options.signal, timeout: options.timeoutMs, encoding: 'utf8' })).stdout;
 test('actual post renderer paginates twelve source pictures into four readable cards', { skip: !pillow }, async t => {
-  const root = await directory(t), input = prepare(parsePostDetail(detail(12), source()));
+  const root = await directory(t), input = prepare(parsePostDetail(detail(12), source(), Date.now() / 1000, 12), 'card', { postMaxImages: 12 });
   const wide = spawnSync('python3', ['-c', 'from PIL import Image;import io,sys;s=io.BytesIO();Image.new("RGB",(2,1),"#275c61").save(s,format="PNG");sys.stdout.buffer.write(s.getvalue())']).stdout;
   const result = await executeHeyboxJob(input, root, signal(), { fetch: async input => new Response(String(input).endsWith('/0.png') ? wide : png), run: actualRender });
   assert.equal(result.content?.retrieval.status, 'ready'); assert.equal(result.outputs?.length, 4);

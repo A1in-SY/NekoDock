@@ -9,13 +9,9 @@ import nekodock_cards as shared
 class Renderer(shared.Renderer):
     error_prefix = 'DOUYIN'
     brand_name = '抖音'
-    brand_color = '#292b35'
-    brand_size = 29
-    brand_top = 37
-    heading_x = 135
-    accent_segments = ((930, 1004, '#25d4df'), (1005, 1079, '#fe2c55'))
+    brand_color = '#242731'
+    accent_segments = ((920, 999, '#25d4df'), (1000, 1080, '#fe2c55'))
     fallback_author = '抖音'
-    author_emoji = True
 
     def __init__(self, request, root):
         super().__init__(request, root)
@@ -26,7 +22,7 @@ class Renderer(shared.Renderer):
             raise ValueError('DOUYIN_RENDER_INVALID')
         self.video_document(caption_only=True, cover_max_height=880)
         if self.content.get('retrieval', {}).get('status') == 'partial':
-            self.paragraph('部分资料或图片未能取得，以原视频为准。', size=23, color=shared.MUTED)
+            self.paragraph('部分资料或图片未能取得，以原视频为准。', size=23, color=shared.MUTED, gap=0)
         return self.pages()
 
 

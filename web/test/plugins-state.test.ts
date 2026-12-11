@@ -137,7 +137,7 @@ test('command record search includes names, raw parameters, results and paramete
 });
 
 const inspection = {
-  messageCount: 10, imageMessageCount: 7, imageCount: 20, ratioPercent: 70, sampledCount: 4, checkedCount: 4,
+  messageCount: 10, imageMessageCount: 7, imageCount: 20, sampledCount: 4, checkedCount: 4,
   structuralComplete: true, outcome: 'not_detected' as const,
 };
 
@@ -151,13 +151,13 @@ test('forward inspection titles distinguish samples from checking the full forwa
   assert.equal(pluginInspectionPercent(200 / 3), '66.7%');
 });
 
-test('inspection search includes outcome, reason, ratio and sample position while attention keeps detection separate from failure', () => {
+test('inspection search includes outcome, reason and sample position while attention keeps detection separate from failure', () => {
   const jobs = [
     job('detected', { pluginId: 'forward-nsfw', operation: 'inspect', inspection: { ...inspection, outcome: 'detected', scores: [{ sourceKey: 'forward:f0/n2/s1', score: 0.93 }] }, deliveries: [{ kind: 'notification', status: 'acknowledged' }] }),
     job('unknown', { pluginId: 'forward-nsfw', operation: 'inspect', inspection: { ...inspection, outcome: 'unknown', reason: 'JEV_TIMEOUT' } }),
     job('unsent', { pluginId: 'forward-nsfw', operation: 'inspect', inspection: { ...inspection, outcome: 'detected' }, deliveries: [{ kind: 'notification', status: 'unconfirmed' }] }),
   ];
-  assert.deepEqual(filterPluginJobs(jobs, 'nsfw 70%', 'all').map(item => item.id), ['detected', 'unsent']);
+  assert.deepEqual(filterPluginJobs(jobs, 'nsfw', 'all').map(item => item.id), ['detected', 'unsent']);
   assert.deepEqual(filterPluginJobs(jobs, 'JEV_TIMEOUT', 'attention').map(item => item.id), ['unknown']);
   assert.deepEqual(filterPluginJobs(jobs, 'f0/n2/s1', 'all').map(item => item.id), ['detected']);
   assert.deepEqual(filterPluginJobs(jobs, '', 'attention').map(item => item.id), ['unknown', 'unsent']);
@@ -197,7 +197,6 @@ test('forward inspection enablement is restricted to group targets without restr
 
 test('inspection reasons explain skips, unavailable samples and service errors while preserving unknown codes', () => {
   assert.equal(pluginInspectionReasonText('NO_IMAGES'), '转发中没有可检查的图片');
-  assert.equal(pluginInspectionReasonText('RATIO_NOT_EXCEEDED'), '含图消息占比未超过阈值');
   assert.equal(pluginInspectionReasonText('IMAGE_COUNT_BELOW_THRESHOLD'), '图片数量未达到检查门槛');
   assert.equal(pluginInspectionReasonText('FORWARD_INCOMPLETE'), '转发结构未完整展开，已跳过检查');
   assert.equal(pluginInspectionReasonText('PARTIAL_IMAGE_COVERAGE'), '部分样本未完成检查');

@@ -1,13 +1,15 @@
-import { execFile } from 'node:child_process';
 import { open, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import sharp from 'sharp';
-import { activity, observeChild } from '../../activity.js';
-import { imageExtension } from '../../images.js';
+import { dirname } from 'node:path';
 import { PluginExecutionError } from '../../plugin-system/contracts.js';
+import {
+  DEFAULT_IMAGE_MAX_PIXELS,
+  childEnvironment,
+  inspectImageBytes,
+  probeVideoFile,
+  validateProbedVideo,
+} from '../../plugin-system/shared.js';
 
 const fail = (code: string): never => { throw new PluginExecutionError(code); };
-const IMAGE_MAX_PIXELS = 24_000_000;
 
 async function readMedia(response: Response, maxBytes: number, signal: AbortSignal, consume: (bytes: Uint8Array) => Promise<void> | void): Promise<number> {
   try {
@@ -48,53 +50,28 @@ async function readMedia(response: Response, maxBytes: number, signal: AbortSign
   }
 }
 
-export async function downloadXiaohongshuImage(response: Response, pathWithoutExtension: string, maxBytes: number, signal: AbortSignal): Promise<{ path: string; bytes: number; width: number; height: number }> {
+export async function downloadXiaohongshuImage(
+  response: Response,
+  pathWithoutExtension: string,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ path: string; bytes: number; width: number; height: number }> {
   const chunks: Buffer[] = [];
   const size = await readMedia(response, maxBytes, signal, chunk => { chunks.push(Buffer.from(chunk)); });
   const bytes = Buffer.concat(chunks, size);
-  const inspected = await activity('prepare', 'image_inspect', async () => {
-    try {
-      const extension = imageExtension(bytes);
-      const image = sharp(bytes, { animated: false, pages: 1, limitInputPixels: IMAGE_MAX_PIXELS, failOn: 'warning' });
-      const { width, height } = await image.metadata();
-      if (!width || !height || width * height > IMAGE_MAX_PIXELS) return fail('XIAOHONGSHU_IMAGE_INVALID');
-      await image.resize(1, 1, { fit: 'inside' }).raw().toBuffer();
-      return { extension, width, height };
-    } catch {
-      signal.throwIfAborted();
-      return fail('XIAOHONGSHU_IMAGE_INVALID');
-    }
-  }, signal);
+  const inspected = await inspectImageBytes(bytes, DEFAULT_IMAGE_MAX_PIXELS, 'XIAOHONGSHU_IMAGE_INVALID', signal);
   signal.throwIfAborted();
   const path = `${pathWithoutExtension}.${inspected.extension}`;
   await writeFile(path, bytes, { mode: 0o600, flag: 'wx', signal });
   return { path, bytes: size, width: inspected.width, height: inspected.height };
 }
 
-interface VideoProbe {
-  format?: { duration?: string };
-  streams?: Array<{ codec_type?: string; codec_name?: string; width?: number; height?: number; disposition?: { attached_pic?: number } }>;
-}
-
-async function probeVideo(path: string, signal: AbortSignal): Promise<VideoProbe> {
-  signal.throwIfAborted();
-  const args = ['-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov', '-enable_drefs', '0',
-    '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic',
-    '-of', 'json', '-i', resolve(path)];
-  try {
-    const output = await new Promise<string>((accept, reject) => {
-      const child = execFile('ffprobe', args, { signal, timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 },
-        (error, stdout) => error ? reject(error) : accept(stdout));
-      observeChild(child);
-    });
-    return JSON.parse(output) as VideoProbe;
-  } catch {
-    signal.throwIfAborted();
-    return fail('XIAOHONGSHU_MEDIA_INSPECTION_FAILED');
-  }
-}
-
-export async function downloadXiaohongshuVideo(response: Response, path: string, limits: { maxBytes: number; maxDurationSeconds: number; maxResolution: number }, signal: AbortSignal): Promise<void> {
+export async function downloadXiaohongshuVideo(
+  response: Response,
+  path: string,
+  limits: { maxBytes: number; maxDurationSeconds: number; maxResolution: number },
+  signal: AbortSignal,
+): Promise<void> {
   const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
   if (response.ok && type && !['video/mp4', 'video/quicktime', 'application/octet-stream'].includes(type)) {
     await response.body?.cancel().catch(() => {});
@@ -119,15 +96,17 @@ export async function downloadXiaohongshuVideo(response: Response, path: string,
   }
   if (headerSize < header.length) return fail('XIAOHONGSHU_MEDIA_FORMAT_UNSUPPORTED');
 
-  const probe = await activity('prepare', 'media_process', () => probeVideo(path, signal), signal);
-  const duration = Number(probe.format?.duration);
-  if (!Number.isFinite(duration) || duration <= 0 || duration > limits.maxDurationSeconds) return fail('XIAOHONGSHU_DURATION_LIMIT');
-  const streams = probe.streams ?? [];
-  const videos = streams.filter(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
-  if (!videos.length || streams.some(stream => stream.codec_type === 'audio' && stream.codec_name !== 'aac')) return fail('XIAOHONGSHU_MEDIA_FORMAT_UNSUPPORTED');
-  for (const { width = 0, height = 0, codec_name } of videos) {
-    if (codec_name !== 'h264' || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0
-      || Math.min(width, height) > limits.maxResolution || Math.max(width, height) > limits.maxResolution * 4) return fail('XIAOHONGSHU_MEDIA_FORMAT_UNSUPPORTED');
-  }
+  const workDir = dirname(path);
+  const probe = await probeVideoFile(path, {
+    cwd: workDir,
+    env: childEnvironment(workDir),
+    signal,
+    errorPrefix: 'XIAOHONGSHU',
+  });
+  validateProbedVideo(probe, {
+    maxDurationSeconds: limits.maxDurationSeconds,
+    maxResolution: limits.maxResolution,
+    errorPrefix: 'XIAOHONGSHU',
+  });
   signal.throwIfAborted();
 }

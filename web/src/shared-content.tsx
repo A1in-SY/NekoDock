@@ -66,7 +66,7 @@ function ContentBlocks({ blocks, botId, platform, contentType }: { blocks: unkno
   return <div className="shared-content-blocks">{blocks.map((entry, index) => {
     const block = object(entry);
     if (block.type === 'paragraph') return <p key={index}>{Array.isArray(block.spans) && block.spans.length ? block.spans.map((span, i) => object(span).type === 'emoji' ? <ContentEmoji key={i} span={span} botId={botId} /> : <span key={i}>{text(object(span).text)}</span>) : text(block.text)}</p>;
-    if (block.type === 'image') return <PluginMediaAttachment key={index} asset={object(block.image)} botId={botId} caption={platform === 'xiaohongshu' && contentType === 'post' ? '笔记配图' : sharedImageCaption(contentType, object(block.image).role)} />;
+    if (block.type === 'image') return <PluginMediaAttachment key={index} asset={object(block.image)} botId={botId} caption={sharedImageCaption(contentType, object(block.image).role, platform)} />;
     if (block.type === 'resource') {
       const resource = object(block.resource), url = sharedContentLink(resource.url, platform);
       return <p key={index}>{url ? <a href={url} target="_blank" rel="noreferrer">{text(block.title) || text(resource.title) || text(resource.id)} <Icon name="arrow" /></a> : text(block.title) || text(resource.title) || text(resource.id)}</p>;

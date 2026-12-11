@@ -37,7 +37,8 @@
 .plugin-setting-copy>p {margin:5px 0 0;color:#9aa69e;font-size:10px;line-height:1.75;overflow-wrap:anywhere}
 .plugin-setting-control {justify-self:end;min-width:0}
 .plugin-setting-control>select {width:190px;max-width:100%;min-height:36px;padding:8px 30px 8px 11px;border:1px solid #e0e6e8;border-radius:6px;background:#fff;color:#64717b;font-size:11px}
-.plugin-field-children {margin:0 0 15px 16px;padding:0 13px;border-left:2px solid #dce7dc;border-radius:0 6px 6px 0;background:#f6f8f5}
+.plugin-field-children {margin:0 0 15px 16px;padding:0 13px;border-left:2px solid #dce7dc;border-radius:0 6px 6px 0;background:#f6f8f5;transition:opacity .15s}
+.plugin-field-children.inactive {opacity:.58}
 .plugin-field-children .plugin-setting-row {min-height:56px;padding:12px 0}
 .plugin-parameter-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 20px;padding:18px 16px;border:1px solid #e7ece7;border-radius:9px;background:#f9faf8;min-width:0}
 .plugin-parameter-grid>.plugin-field-unit-full {grid-column:1/-1}

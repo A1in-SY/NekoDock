@@ -27,7 +27,7 @@ const content:PluginContent={type:'video',platform:'bilibili',resourceId:resourc
 const mp4=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.alloc(24)]);
 function message(id:string,text=url){return {post_type:'message',message_type:'group',message_id:id,user_id:'2001',self_id:'9999',group_id:'1001',time:1,message:[{type:'text',data:{text}}]};}
 function fixture(t:TestContext){const root=mkdtempSync(join(tmpdir(),'nekodock-plugin-test-')),path=join(root,'console.sqlite3'),key=join(root,'master.key');const db=new ConsoleDatabase(path,key);const bot=db.createBot({name:'Synthetic bot',targetType:'group',targetId:'1001',config:{}});db.setDesiredState(bot.id,'running');t.after(()=>{db.close();rmSync(root,{recursive:true,force:true});});return {root,path,db,bot};}
-function enable(f:ReturnType<typeof fixture>,settings:Record<string,unknown>={}){return f.db.plugins.update(f.bot.id,'bilibili',{expectedRevision:0,enabled:true,settings});}
+function enable(f:ReturnType<typeof fixture>,config:Record<string,unknown>={}){return f.db.plugins.update(f.bot.id,'bilibili',{expectedRevision:0,enabled:true,config});}
 function enqueue(f:ReturnType<typeof fixture>,id:string,text=url){f.db.enqueueNapcatEvent(f.bot.id,message(id,text),'synthetic:'+id);}
 function bind(f:ReturnType<typeof fixture>,id:string,conversationId='conversation-one'){f.db.plugins.sync(f.bot.id,{bindings:[{messageId:id,conversationId}],conversationId});}
 
@@ -83,7 +83,7 @@ test('plugin record lists filter by plugin and instance before applying their re
 });
 
 test('plugin records distinguish resource identity, processing completion and actual video delivery',async t=>{
- const f=fixture(t);enable(f,{autoVideo:true,cookie:'SESSDATA=synthetic-private-cookie'});
+ const f=fixture(t);enable(f,{videoAutoSend:true,cookie:'SESSDATA=synthetic-private-cookie'});
  const now=Date.now(),source={...message('card-source'),message:[{type:'json',data:{data:{meta:{detail_1:{desc:'Card title',qqdocurl:url+'?share_source=copy&token=synthetic-private-query'}}}}}]};
  f.db.plugins.register(f.bot.id,source,now-5000);bind(f,'card-source');
  let records=f.db.plugins.view(f.bot.id,'bilibili').jobs;
@@ -153,10 +153,10 @@ test('pending plugin queues stay bounded and an explicit command gets a durable 
 
 test('core cannot be disabled; per-instance plugin credentials are encrypted and do not change Worker revision',t=>{
  const f=fixture(t);assert.equal(f.db.plugins.view(f.bot.id,'core').enabled,true);assert.throws(()=>f.db.plugins.update(f.bot.id,'core',{enabled:false}),/不可关闭/u);
- const updated=enable(f,{cookie:'SESSDATA=synthetic-private-cookie'});assert.equal(updated.cookieConfigured,true);assert.equal('cookie' in updated.settings,false);assert.equal(f.db.getBot(f.bot.id)!.desiredRevision,1);
+ const updated=enable(f,{cookie:'SESSDATA=synthetic-private-cookie'});assert.equal(updated.configuredSecrets.cookie,true);assert.equal('cookie' in updated.config,false);assert.equal(f.db.getBot(f.bot.id)!.desiredRevision,1);
  const inspector=new DatabaseSync(f.path,{readOnly:true});const stored=JSON.stringify(inspector.prepare('SELECT * FROM plugin_configs').all());inspector.close();assert.ok(!stored.includes('synthetic-private-cookie'));
  assert.throws(()=>f.db.plugins.update(f.bot.id,'bilibili',{expectedRevision:0,enabled:true}),/版本冲突/u);
- assert.throws(()=>f.db.plugins.update(f.bot.id,'bilibili',{expectedRevision:1,settings:{maxMiB:NaN}}),/超出/u);
+ assert.throws(()=>f.db.plugins.update(f.bot.id,'bilibili',{expectedRevision:1,config:{videoMaxMiB:NaN}}),/超出/u);
  const other=f.db.createBot({name:'Another bot',targetType:'group',targetId:'1002',connectionId:f.bot.connectionId,config:{}});assert.equal(f.db.plugins.view(other.id,'bilibili').enabled,false);
 });
 
@@ -266,7 +266,7 @@ for(const movingState of ['queued','running','reply'] as const) test(`/new prese
 });
 
 test('automatic downloads require an eligible duration and explicit setting, and new or disabled plugins cancel unsent outputs',async t=>{
- const f=fixture(t);enable(f,{autoVideo:true});enqueue(f,'m1');bind(f,'m1');const first=f.db.plugins.claim()!;f.db.plugins.complete(first.id,first.lease,{content});
+ const f=fixture(t);enable(f,{videoAutoSend:true});enqueue(f,'m1');bind(f,'m1');const first=f.db.plugins.claim()!;f.db.plugins.complete(first.id,first.lease,{content});
  const download=f.db.plugins.claim()!;assert.equal(download.operation,'download');const assetId=await f.db.pluginAssets.upload(join(f.root,'assets'),f.bot.id,Readable.from([mp4]),{maxBytes:1024,cacheMaxBytes:1024,cacheHours:1});f.db.plugins.attachAsset(download.id,download.lease,assetId);f.db.plugins.complete(download.id,download.lease,{assetId});
  const video=f.db.plugins.snapshot(f.bot.id).results.find(r=>r.kind==='video')!;assert.equal(video.automatic,true);assert.equal(video.replyTo,null);assert.equal(video.sourceMessageId,'m1');
  f.db.ingestEvents(f.bot.id,[{seq:1,type:'conversation.started',conversationId:'conversation-two',time:Date.now(),payload:{}}]);assert.equal(f.db.plugins.getResult(f.bot.id,video.id)?.delivery?.code,'PLUGIN_CONVERSATION_CHANGED');
@@ -274,7 +274,7 @@ test('automatic downloads require an eligible duration and explicit setting, and
 });
 
 test('first video send persists its actual quote while existing delivery intents retain their history',async t=>{
- const f=fixture(t);enable(f,{autoVideo:true});
+ const f=fixture(t);enable(f,{videoAutoSend:true});
  for(const state of ['new','started','acknowledged'] as const) {
    const messageId='source-'+state;enqueue(f,messageId);bind(f,messageId);const resolve=f.db.plugins.claim()!;f.db.plugins.complete(resolve.id,resolve.lease,{content});
    const download=f.db.plugins.claim()!;
@@ -358,7 +358,7 @@ test('asset recovery removes old unindexed files and temporary uploads without d
 
 test('Bilibili executor uses locked argument arrays, strips child credentials and obtains bounded subtitle content',async t=>{
  const root=await mkdtemp(join(tmpdir(),'nekodock-bili-runner-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
- const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'resolve',resource,config:{enhance:true,subtitles:true,autoVideo:false,maxDurationSeconds:300,maxMiB:50,maxHeight:720,timeoutSeconds:120,waitSeconds:2,cacheHours:24,cacheMaxMiB:1024,cookie:'SESSDATA=synthetic-cookie'},networkProxy:{enabled:false,url:'',noProxy:'localhost',forTools:true},expiresAt:Date.now()+120000};
+ const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'resolve',resource,config:{videoEnhance:true,videoSubtitles:true,videoAutoSend:false,videoMaxDurationSeconds:300,videoMaxMiB:50,videoMaxResolution:720,timeoutSeconds:120,cookie:'SESSDATA=synthetic-cookie'},networkProxy:{enabled:false,url:'',noProxy:'localhost',forTools:true},expiresAt:Date.now()+120000};
  let args:string[]=[];let cookie='';
  const result=await executeBilibiliJob(job,root,new AbortController().signal,{run:async(_command,a,options)=>{args=a;assert.equal(options.env.CONSOLE_PLUGIN_RUNNER_TOKEN,undefined);const index=a.indexOf('--cookies');cookie=readFileSync(a[index+1]!,'utf8');return JSON.stringify({title:'Synthetic video',uploader:'Synthetic author',webpage_url:url,duration:60,subtitles:{zh:[{url:'https://i0.hdslb.com/subtitle/synthetic.json',ext:'json'}]}});},fetch:async()=>new Response(JSON.stringify({body:[{from:0,to:1,content:'Synthetic speech'}]}))});
  assert.equal(result.content?.subtitle?.text,'Synthetic speech');assert.ok(args.includes('--ignore-config'));assert.equal(args.at(-1),url);assert.match(cookie,/synthetic-cookie/u);await result.cleanup();
@@ -367,7 +367,7 @@ test('Bilibili executor uses locked argument arrays, strips child credentials an
 
 test('platform subprocess proxy stays enabled when the separate Bash proxy option is disabled',async t=>{
  const root=await mkdtemp(join(tmpdir(),'nekodock-bili-proxy-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
- const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'resolve',resource,config:{enhance:true,subtitles:false,autoVideo:false,maxDurationSeconds:300,maxMiB:50,maxHeight:720,timeoutSeconds:120,waitSeconds:2,cacheHours:24,cacheMaxMiB:1024},networkProxy:{enabled:true,url:'http://proxy.example:8080',username:'synthetic-user',password:'synthetic-password',noProxy:'localhost',forTools:false},expiresAt:Date.now()+120000};
+ const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'resolve',resource,config:{videoEnhance:true,videoSubtitles:false,videoAutoSend:false,videoMaxDurationSeconds:300,videoMaxMiB:50,videoMaxResolution:720,timeoutSeconds:120},networkProxy:{enabled:true,url:'http://proxy.example:8080',username:'synthetic-user',password:'synthetic-password',noProxy:'localhost',forTools:false},expiresAt:Date.now()+120000};
  const execution=await executeBilibiliJob(job,root,new AbortController().signal,{run:async(_command,_args,options)=>{assert.equal(options.env.HTTPS_PROXY,'http://synthetic-user:synthetic-password@proxy.example:8080/');assert.ok(options.env.NO_PROXY?.includes('localhost'));return JSON.stringify({title:'Synthetic video',webpage_url:url,duration:60});}});await execution.cleanup();
 });
 
@@ -376,7 +376,7 @@ test('download budget stops unknown-length media while avoiding double-counting 
  await writeFile(join(root,'video.f1.mp4'),Buffer.alloc(600));await writeFile(join(root,'video.f2.m4a'),Buffer.alloc(300));await writeFile(join(root,'video.temp.mp4'),Buffer.alloc(900));
  const controller=new AbortController(),monitor=monitorDownloadBudget(root,1000,controller,5);await monitor.check();assert.equal(controller.signal.aborted,false);
  await writeFile(join(root,'video.f2.m4a'),Buffer.alloc(500));await monitor.check();assert.equal(controller.signal.aborted,true);assert.equal(monitor.exceeded(),true);await monitor.stop();
- const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'download',resource,content,config:{enhance:true,subtitles:true,autoVideo:false,maxDurationSeconds:300,maxMiB:1,maxHeight:720,timeoutSeconds:120,waitSeconds:2,cacheHours:24,cacheMaxMiB:1024},networkProxy:{enabled:false,url:'',noProxy:'localhost',forTools:true},expiresAt:Date.now()+120000};
+ const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'download',resource,content,config:{videoEnhance:true,videoSubtitles:true,videoAutoSend:false,videoMaxDurationSeconds:300,videoMaxMiB:1,videoMaxResolution:720,timeoutSeconds:120},networkProxy:{enabled:false,url:'',noProxy:'localhost',forTools:true},expiresAt:Date.now()+120000};
  let probed=false;
  await assert.rejects(executeBilibiliJob(job,root,new AbortController().signal,{run:async(command,_args,options)=>{
    if(command==='ffprobe'){probed=true;return '{}';}
@@ -394,7 +394,7 @@ test('actual extractor inline SRT subtitles retain timestamps and danmaku is not
  const root=await mkdtemp(join(tmpdir(),'nekodock-bili-srt-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const srt='1\n00:00:01,200 --> 00:00:02,500\nSynthetic subtitle.\n\n2\n00:01:00,000 --> 00:01:01,000\nSecond line.\n';
  assert.deepEqual(parseSubtitle(srt,'srt'),[{start:1.2,end:2.5,text:'Synthetic subtitle.'},{start:60,end:61,text:'Second line.'}]);
- const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'resolve',resource,config:{enhance:true,subtitles:true,autoVideo:false,maxDurationSeconds:300,maxMiB:50,maxHeight:720,timeoutSeconds:120,waitSeconds:2,cacheHours:24,cacheMaxMiB:1024},networkProxy:{enabled:false,url:'',noProxy:'localhost',forTools:true},expiresAt:Date.now()+120000};
+ const job:PluginRunnerJob={id:'job',lease:'lease',botId:'bot',pluginId:'bilibili',operation:'resolve',resource,config:{videoEnhance:true,videoSubtitles:true,videoAutoSend:false,videoMaxDurationSeconds:300,videoMaxMiB:50,videoMaxResolution:720,timeoutSeconds:120},networkProxy:{enabled:false,url:'',noProxy:'localhost',forTools:true},expiresAt:Date.now()+120000};
  for(const state of ['inline','absent','login'] as const) {
    const execution=await executeBilibiliJob(job,root,new AbortController().signal,{run:async(_command,args)=>{assert.ok(args.includes('--write-subs'));return JSON.stringify({title:'Synthetic video',webpage_url:url,duration:60,...(state==='login'?{_nekodock_subtitle_login_required:true}:{}),subtitles:{danmaku:[{ext:'xml',url:'https://comment.bilibili.com/test.xml'}],...(state==='inline'?{'ai-zh':[{ext:'srt',data:srt}]}:{})}});},fetch:async()=>assert.fail('Inline or absent subtitles must not fetch danmaku')});
    assert.equal(execution.content?.subtitle?.status,state==='inline'?'ready':state==='login'?'login_required':'absent');if(state==='inline'){assert.equal(execution.content?.subtitle?.automatic,true);assert.equal(execution.content?.subtitle?.segments?.[0]?.start,1.2);}await execution.cleanup();
@@ -404,7 +404,7 @@ test('actual extractor inline SRT subtitles retain timestamps and danmaku is not
 test('shared plugin runner claims, uploads bounded media and reports durable results over authenticated HTTP',async t=>{
  const root=mkdtempSync(join(tmpdir(),'nekodock-plugin-runner-http-'));const instance=await createConsole({dataDir:root,docker:{} as DockerClient,timers:false,staticDir:join(root,'absent'),pluginRunnerToken:'synthetic-runner-token'});const controller=new AbortController();let running:Promise<void>|undefined;
  t.after(async()=>{controller.abort();await running;await instance.app.close();rmSync(root,{recursive:true,force:true});});
- const bot=instance.db.createBot({name:'Synthetic bot',targetType:'group',targetId:'1001',config:{}});instance.db.setDesiredState(bot.id,'running');instance.db.plugins.update(bot.id,'bilibili',{expectedRevision:0,enabled:true,settings:{autoVideo:true}});
+ const bot=instance.db.createBot({name:'Synthetic bot',targetType:'group',targetId:'1001',config:{}});instance.db.setDesiredState(bot.id,'running');instance.db.plugins.update(bot.id,'bilibili',{expectedRevision:0,enabled:true,config:{videoAutoSend:true}});
  instance.db.enqueueNapcatEvent(bot.id,message('m1'),'synthetic:m1');instance.db.plugins.sync(bot.id,{bindings:[{messageId:'m1',conversationId:'conversation-one'}]});
  await instance.app.listen({host:'127.0.0.1',port:0});const address=instance.app.server.address();assert.ok(address&&typeof address!=='string');const videoPath=join(root,'synthetic.mp4');await writeFile(videoPath,mp4);
  const operations:string[]=[];running=runPluginRunner({url:`http://127.0.0.1:${address.port}`,token:'synthetic-runner-token',workspace:join(root,'runner'),signal:controller.signal,execute:async job=>{operations.push(job.operation);return job.operation==='resolve'?{content,cleanup:async()=>{}}:{file:videoPath,cleanup:async()=>{}};}});

@@ -17,7 +17,7 @@ const content = (): PluginContent => ({ type: 'video', platform: 'bilibili', res
 const signal = () => new AbortController().signal;
 const owner = () => ({ mid: 2001, name: 'Synthetic video owner', face: avatarUrl });
 const response = (data: unknown) => new Response(JSON.stringify({ code: 0, data }));
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1sAAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
 test('video card author comes from the video owner and preserves the selected part', async () => {
   let reads = 0;
@@ -82,7 +82,7 @@ test('an optional author timeout settles independently while a cancelled video t
 test('video resolve stores uploader identity without doing the optional author request', async t => {
   const root = await mkdtemp(join(tmpdir(), 'bili-author-resolve-')); t.after(() => rm(root, { recursive: true, force: true }));
   const job: PluginRunnerJob = { id: 'job', lease: 'lease', botId: 'synthetic-bot', pluginId: 'bilibili', operation: 'resolve', resource,
-    command: 'share', config: { ...BILIBILI_DEFAULTS, subtitles: false, videoDisplay: 'card' },
+    command: 'share', config: { ...BILIBILI_DEFAULTS, videoSubtitles: false, videoDisplay: 'card' },
     networkProxy: { enabled: false, url: '', noProxy: '', forTools: true }, expiresAt: Date.now() + 60000 };
   const result = await executeBilibiliJob(job, root, signal(), { fetch: async () => assert.fail('Resolve cannot wait for optional author metadata'),
     run: async () => JSON.stringify({ title: 'Synthetic video', uploader: 'Extracted author', uploader_id: 2001, webpage_url: resource.url }) });

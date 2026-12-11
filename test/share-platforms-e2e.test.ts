@@ -30,13 +30,13 @@ test('game cards and Douyin videos retain original shares, cached covers and rea
     const game=(call.batch.find(item=>item.messageId==='game-share')!.contents as PluginContent[])[0]!;
     assert.equal(game.game?.platform,'epic');assert.equal(game.game?.score?.value,8.5);
     assert.equal(game.game?.prices?.[0]?.label,'Epic 商店价');
-    for(const [actualId,source] of [['88001','game-share'],['88002','video-share']]){
+    for(const [actualId,source] of [['88001','game-share'],['88002','video-share'],['88003','video-share']]){
       const replies=call.batch.filter(item=>item.messageId===actualId);
       assert.equal(replies.length,1,'Each real ACK is recorded once');
       assert.equal(replies[0]!.origin,'plugin');assert.equal(replies[0]!.sourceMessageId,source);
       assert.equal(replies[0]!.replyTo,null);
     }
-    assert.equal(call.batch.find(item=>item.messageId==='question')!.replyTo,'88002');
+    assert.equal(call.batch.find(item=>item.messageId==='question')!.replyTo,'88003');
     assert.doesNotMatch(JSON.stringify(call.body),/synthetic-tracking-marker|miniapp|externalEvents|x-signature|ttwid=/);
     assert.equal(call.images.length,0,'Covers and rendered presentation cards are not duplicate vision input');
     sendReply(call,response,[{type:'text',text:'The game details and video caption are available.'}]);
@@ -49,7 +49,8 @@ test('game cards and Douyin videos retain original shares, cached covers and rea
   const connection=app.db.createNapcatConnection({name:'Synthetic transport',wsUrl:f.localWsUrl,mediaBaseUrl:`http://127.0.0.1:${port}`});
   const bot=app.db.createBot({name:'Synthetic bot',targetType:'group',targetId:'1001',connectionId:connection.id,
     config:{model:'synthetic-model',baseUrl:f.modelUrl,modelApi:'openai-responses',memoryEnabled:false,replyProbability:0,voiceEnabled:false,allowCommands:false,allowFileWrites:false}});
-  for(const pluginId of ['heybox','douyin'])app.db.plugins.update(bot.id,pluginId,{expectedRevision:0,enabled:true});
+  app.db.plugins.update(bot.id,'heybox',{expectedRevision:0,enabled:true,config:{gameDisplay:'card'}});
+  app.db.plugins.update(bot.id,'douyin',{expectedRevision:0,enabled:true,config:{videoDisplay:'card',videoAutoSend:true}});
   app.db.setDesiredState(bot.id,'running');app.db.setRuntime(bot.id,{state:'starting'});
   await app.gateway.reconcile();await f.waitFor(()=>app.gateway.getConnectionStatus(connection.id).online,'mock QQ connected');
   const environment={CONSOLE_URL:`http://${requestHost}:${port}`,BOT_INSTANCE_ID:bot.id,WORKER_TOKEN:bot.workerToken};
@@ -67,16 +68,18 @@ test('game cards and Douyin videos retain original shares, cached covers and rea
     blocks:[{type:'image',image:{id:'video:1234567890123456789:cover',role:'cover',url:'https://p3.douyinpic.com/synthetic-cover.jpg',status:'pending'}}]};
   const completed=new Set<string>();let videoFetched=false;
   const media=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.alloc(24)]);
+  let imageCount=0;
   f.onSend=(message,socket)=>{
     const image=message.params.message.find(segment=>segment.type==='image');
     if(image){assert.equal(message.params.message.length,1);assert.equal(image.data.file,'base64://'+card.toString('base64'));
-      socket.send(JSON.stringify({echo:message.echo,status:'ok',retcode:0,data:{message_id:88001}}));return false;}
+      const id=imageCount===0?88001:88002;imageCount++;
+      socket.send(JSON.stringify({echo:message.echo,status:'ok',retcode:0,data:{message_id:id}}));return false;}
     const video=message.params.message.find(segment=>segment.type==='video');if(!video)return;
     assert.equal(message.params.message.length,1);
     void(async()=>{
       const response=await fetch(video.data.file!,{headers:{range:'bytes=0-15'}});assert.equal(response.status,206);
       assert.deepEqual(Buffer.from(await response.arrayBuffer()),media.subarray(0,16));videoFetched=true;
-      socket.send(JSON.stringify({echo:message.echo,status:'ok',retcode:0,data:{message_id:88002}}));
+      socket.send(JSON.stringify({echo:message.echo,status:'ok',retcode:0,data:{message_id:88003}}));
     })().catch(error=>f.failures.push(error));return false;
   };
   const upload=async(job:PluginRunnerJob,key:string,type:'image'|'video',role:string,bytes:Buffer)=>{
@@ -95,22 +98,20 @@ test('game cards and Douyin videos retain original shares, cached covers and rea
       const assetId=await upload(current,'cover','image','cover',png);
       content.blocks=[{type:'image',image:{id:`${content.resourceId}:cover`,url:current.pluginId==='heybox'?'https://cdn.max-c.com/cover.png':'https://p3.douyinpic.com/synthetic-cover.jpg',
         role:'cover',assetId,status:'ready',width:1,height:1}}];
-      if(current.pluginId==='heybox'){
-        const cardId=await upload(current,'card','image','presentation',card);
-        app.db.plugins.complete(current.id,current.lease,{content,outputs:[{kind:'image',assetId:cardId,assetRole:'presentation'}]});
-      }else app.db.plugins.complete(current.id,current.lease,{content,outputs:[]});
+      const cardId=await upload(current,'card','image','presentation',card);
+      app.db.plugins.complete(current.id,current.lease,{content,outputs:[{kind:'image',assetId:cardId,assetRole:'presentation'}]});
     }
     completed.add(current.id);
   }
-  await f.waitFor(()=>videoFetched&&f.read('1001',db=>Number(db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE origin='plugin'").get()?.n)===2),'confirmed card and video');
+  await f.waitFor(()=>videoFetched&&f.read('1001',db=>Number(db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE origin='plugin'").get()?.n)===3),'confirmed cards and video');
   await f.waitFor(()=>f.read('1001',db=>Number(db.prepare("SELECT COUNT(*) AS n FROM chat_messages WHERE origin='human' AND contents_json LIKE '%assetId%'").get()?.n)===2),'both cached covers reach source messages');
   assert.equal(f.calls.length,0,'Automatic share enhancement and presentation do not invoke the main model');
   await f.stop(worker);await f.start('1001',environment);
   await f.waitFor(()=>app.gateway.getBotStatus(bot.id).channelConnected,'Worker reconnect');
   const follow=f.event('question','What were the game and video shares?');
-  f.broadcast({...follow,message:[{type:'reply',data:{id:'88002'}},...follow.message]});
+  f.broadcast({...follow,message:[{type:'reply',data:{id:'88003'}},...follow.message]});
   await f.waitFor(()=>f.complete(3),'model gets source data and confirmed media');
-  assert.equal(f.outgoing.filter(item=>item.params.message.some(segment=>segment.type==='image'||segment.type==='video')).length,2);
+  assert.equal(f.outgoing.filter(item=>item.params.message.some(segment=>segment.type==='image'||segment.type==='video')).length,3);
   assert.equal(app.db.plugins.view(bot.id,'core').jobs.length,0);
   assert.ok(app.db.plugins.jobs(bot.id).every(job=>['heybox','douyin'].includes(job.pluginId)));
 });
