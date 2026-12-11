@@ -11,7 +11,7 @@ export function cleanRecallQuery(text: string): string {
     .replace(/\[JSON\s+\{[\s\S]*$/gu, ' ')
     .replace(/\[@[^\]]+\]/gu, ' ')
     .replace(/\[引用\s+[^\]]+\]/gu, ' ')
-    .replace(/\[(?:图片|表情|动画表情|语音|视频|文件|聊天记录|转发消息|合并转发|(?:哔哩哔哩|小黑盒|抖音)(?:视频|动态|直播|游戏|帖子)?分享)\]/gu, ' ')
+    .replace(/\[(?:图片|表情|动画表情|语音|视频|文件|聊天记录|转发消息|合并转发|(?:哔哩哔哩|小黑盒|抖音|小红书)(?:视频|动态|直播|游戏|帖子|图文)?分享)\]/gu, ' ')
     .replace(/https?:\/\/\S+/giu, ' ')
     .replace(/\s+/gu, ' ')
     .trim();

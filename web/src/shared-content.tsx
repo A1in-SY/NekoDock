@@ -66,7 +66,7 @@ function ContentBlocks({ blocks, botId, platform, contentType }: { blocks: unkno
   return <div className="shared-content-blocks">{blocks.map((entry, index) => {
     const block = object(entry);
     if (block.type === 'paragraph') return <p key={index}>{Array.isArray(block.spans) && block.spans.length ? block.spans.map((span, i) => object(span).type === 'emoji' ? <ContentEmoji key={i} span={span} botId={botId} /> : <span key={i}>{text(object(span).text)}</span>) : text(block.text)}</p>;
-    if (block.type === 'image') return <PluginMediaAttachment key={index} asset={object(block.image)} botId={botId} caption={sharedImageCaption(contentType, object(block.image).role)} />;
+    if (block.type === 'image') return <PluginMediaAttachment key={index} asset={object(block.image)} botId={botId} caption={platform === 'xiaohongshu' && contentType === 'post' ? '笔记配图' : sharedImageCaption(contentType, object(block.image).role)} />;
     if (block.type === 'resource') {
       const resource = object(block.resource), url = sharedContentLink(resource.url, platform);
       return <p key={index}>{url ? <a href={url} target="_blank" rel="noreferrer">{text(block.title) || text(resource.title) || text(resource.id)} <Icon name="arrow" /></a> : text(block.title) || text(resource.title) || text(resource.id)}</p>;
@@ -106,7 +106,7 @@ function LiveContent({ content, botId }: { content: Record<string, unknown>; bot
 }
 
 function ContentBody({ content, botId, depth = 0 }: { content: Record<string, unknown>; botId: string; depth?: number }) {
-  const subtitle = object(content.subtitle), retrieval = object(content.retrieval), kind = sharedContentKind(content.type);
+  const subtitle = object(content.subtitle), retrieval = object(content.retrieval), kind = sharedContentKind(content.type, content.platform);
   const url = sharedContentLink(content.url, content.platform), platform = sharedContentPlatform(content.platform), published = sharedContentTime(content.publishedAt), edited = sharedContentTime(content.editedAt);
   const observed = content.type !== 'live' && sharedContentTime(content.observedAt);
   return <div className="shared-content-body">
@@ -123,7 +123,7 @@ function ContentBody({ content, botId, depth = 0 }: { content: Record<string, un
 
 export function SharedContents({ contents, botId, images }: { contents: unknown[]; botId: string; images?: unknown }) {
   return <div className="shared-contents">{contents.map((item, index) => {
-    const content = object(item), kind = sharedContentKind(content.type);
+    const content = object(item), kind = sharedContentKind(content.type, content.platform);
     if (content.type === 'forward') return <ForwardRecord key={text(content.path) || index} content={content} botId={botId} images={images} />;
     return <details key={text(content.resourceId) || index} className="conversation-tool shared-content"><summary><Icon name={content.type === 'video' || content.type === 'live' ? 'play' : 'document'} /><span>{text(content.title) || `${kind}分享`}</span>{typeof content.durationSeconds === 'number' && <time>{Math.floor(content.durationSeconds / 60)}:{String(Math.floor(content.durationSeconds % 60)).padStart(2, '0')}</time>}</summary><ContentBody content={content} botId={botId} /></details>;
   })}</div>;

@@ -15,7 +15,8 @@ export function sharedContentLink(value: unknown, platform?: unknown): string | 
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return;
     const hosts = platform === 'bilibili' ? ['bilibili.com', 'www.bilibili.com', 'm.bilibili.com', 't.bilibili.com', 'live.bilibili.com']
       : platform === 'heybox' ? ['xiaoheihe.cn', 'www.xiaoheihe.cn', 'api.xiaoheihe.cn', 'web.xiaoheihe.cn']
-      : platform === 'douyin' ? ['douyin.com', 'www.douyin.com', 'v.douyin.com', 'jx.douyin.com', 'iesdouyin.com', 'www.iesdouyin.com'] : undefined;
+      : platform === 'douyin' ? ['douyin.com', 'www.douyin.com', 'v.douyin.com', 'jx.douyin.com', 'iesdouyin.com', 'www.iesdouyin.com']
+      : platform === 'xiaohongshu' ? ['xiaohongshu.com', 'www.xiaohongshu.com', 'm.xiaohongshu.com', 'xhslink.com', 'xhslink.cn'] : undefined;
     if (hosts && (!hosts.includes(url.hostname) || url.port)) return;
     return url.href;
   } catch { /* Unavailable links remain visible as resource metadata. */ }
@@ -25,12 +26,12 @@ export function sharedContentTime(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 100_000_000_000 ? value * 1000 : undefined;
 }
 
-export function sharedContentKind(value: unknown): string {
-  return value === 'post' ? '动态' : value === 'live' ? '直播' : value === 'article' ? '文章' : value === 'game' ? '游戏' : '视频';
+export function sharedContentKind(value: unknown, platform?: unknown): string {
+  return value === 'post' ? (platform === 'xiaohongshu' ? '图文' : '动态') : value === 'live' ? '直播' : value === 'article' ? '文章' : value === 'game' ? '游戏' : '视频';
 }
 
 export function sharedContentPlatform(value: unknown): string | undefined {
-  return value === 'bilibili' ? '哔哩哔哩' : value === 'heybox' ? '小黑盒' : value === 'douyin' ? '抖音' : undefined;
+  return value === 'bilibili' ? '哔哩哔哩' : value === 'heybox' ? '小黑盒' : value === 'douyin' ? '抖音' : value === 'xiaohongshu' ? '小红书' : undefined;
 }
 
 export function sharedImageCaption(contentType: unknown, role: unknown): string {

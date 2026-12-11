@@ -122,7 +122,9 @@ export interface ContentPluginDefinition {
   policy(config: PluginSettings): PluginJobPolicy;
   summarize(resource: PluginResource | null, content?: PluginContent): PluginJobView['resource'];
   missingResourceText: string;
-  afterResolve(command: string, resource: PluginResource, config: PluginSettings, content: PluginContent): { provideContext: boolean; replyText?: string; download?: PluginResource; prepare?: PluginPresentation };
+  afterResolve(command: string, resource: PluginResource, config: PluginSettings, content: PluginContent): {
+    provideContext: boolean; replyText?: string; download?: PluginResource; prepare?: PluginPresentation & { resource?: PluginResource };
+  };
 }
 export interface ObserverPluginDefinition {
   kind: 'observer'; manifest: PluginManifest; defaults: PluginSettings;

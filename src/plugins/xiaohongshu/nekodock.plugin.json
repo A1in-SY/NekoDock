@@ -1,0 +1,30 @@
+{
+  "kind": "nekodock-plugin",
+  "id": "xiaohongshu",
+  "name": "小红书增强",
+  "description": "解析图文与视频笔记，在原分享补充资料，并按实例设置回发图文或视频。",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entries": { "console": "./index.js", "runner": "./runner.js" },
+  "capabilities": ["content-enrichment", "video-download"],
+  "resourceTypes": ["post", "video"],
+  "commands": [],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "postEnhance": { "type": "boolean", "title": "图文上下文增强", "default": true, "group": "图文" },
+      "postAutoSend": { "type": "boolean", "title": "自动发送图文", "description": "发送笔记正文和取得的原图。", "default": false, "group": "图文" },
+      "postMaxImages": { "type": "integer", "title": "每篇配图上限", "minimum": 1, "maximum": 15, "default": 9, "group": "图文" },
+      "postMaxImageMiB": { "type": "integer", "title": "单张配图大小上限（MiB）", "minimum": 1, "maximum": 16, "default": 10, "group": "图文" },
+      "videoEnhance": { "type": "boolean", "title": "视频上下文增强", "description": "读取作者、发布文案及可用的时长信息。", "default": true, "group": "视频" },
+      "videoAutoSend": { "type": "boolean", "title": "自动发送视频", "default": false, "group": "视频" },
+      "videoMaxDurationSeconds": { "type": "integer", "title": "视频时长上限（秒）", "minimum": 1, "maximum": 3600, "default": 300, "group": "视频" },
+      "videoMaxResolution": { "type": "integer", "title": "清晰度上限（短边像素）", "minimum": 144, "maximum": 1080, "default": 720, "group": "视频" },
+      "videoMaxMiB": { "type": "integer", "title": "视频文件大小上限（MiB）", "minimum": 1, "maximum": 256, "default": 50, "group": "视频" },
+      "timeoutSeconds": { "type": "integer", "title": "处理超时（秒）", "minimum": 10, "maximum": 600, "default": 120, "group": "通用" },
+      "waitSeconds": { "type": "integer", "title": "本轮等待解析（秒）", "minimum": 0, "maximum": 30, "default": 3, "group": "通用" },
+      "cacheHours": { "type": "integer", "title": "媒体缓存保留（小时）", "minimum": 1, "maximum": 720, "default": 24, "group": "通用" },
+      "cacheMaxMiB": { "type": "integer", "title": "媒体缓存容量（MiB）", "minimum": 16, "maximum": 10240, "default": 1024, "group": "通用" }
+    }
+  }
+}

@@ -346,7 +346,10 @@ export class ConsolePlugins {
         if(next.replyText)this.result(row.bot_id,row.source_message_id,`reply:${row.id}`,{pluginId:row.plugin_id,kind:'reply',text:next.replyText,deliveryId:`plugin:${row.id}:reply`,automatic:false},now);
         const followups:Array<{operation:'download'|'prepare';resource:PluginResource;presentation?:PluginPresentation}>=[];
         if(next.download)followups.push({operation:'download',resource:next.download});
-        if(next.prepare)followups.push({operation:'prepare',resource:{...job.resource,kind:content.type,id:content.resourceId,url:content.url,title:content.title},presentation:next.prepare});
+        if(next.prepare) {
+          const {resource,...presentation}=next.prepare;
+          followups.push({operation:'prepare',resource:resource??{...job.resource,kind:content.type,id:content.resourceId,url:content.url,title:content.title},presentation});
+        }
         for(const followup of followups) {
           const resourceCipher=this.host.encrypt(followup.resource),contentCipher=this.host.encrypt(content);
           const queue=this.db.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(length(resource_cipher)+COALESCE(length(content_cipher),0)),0) AS bytes FROM plugin_jobs WHERE bot_id=? AND state IN ('queued','running') AND id<>?").get(row.bot_id,row.id) as {count:number;bytes:number};
