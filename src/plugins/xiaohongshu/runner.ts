@@ -9,6 +9,7 @@ import { fetchXiaohongshuMedia, fetchXiaohongshuNote, type XiaohongshuNote } fro
 import { MIB, validateXiaohongshuConfig, type XiaohongshuConfig } from './config.js';
 import { noteContent, publicXiaohongshuImageUrl, validateXiaohongshuContent, xiaohongshuContentText } from './content.js';
 import { downloadXiaohongshuImage, downloadXiaohongshuVideo } from './media.js';
+import { renderPostCards } from './presentation.js';
 import { normalizeXiaohongshuResource, type XiaohongshuResource } from './recognize.js';
 
 type Prepared = Pick<PluginExecution, 'content' | 'files' | 'outputs'>;
@@ -19,14 +20,15 @@ async function preparePost(
   workspace: string, fetcher: typeof fetch, signal: AbortSignal,
 ): Promise<Prepared> {
   const mode = job.presentation?.mode;
-  if (content.type !== 'post' || (mode !== 'original' && mode !== 'none')) {
+  if (content.type !== 'post' || (mode !== 'original' && mode !== 'card' && mode !== 'none')) {
     throw new PluginExecutionError('XIAOHONGSHU_PRESENTATION_INVALID');
   }
   const images = (content.blocks ?? []).flatMap(block => block.type === 'image' ? [block.image] : []);
   const maxBytes = Math.min(config.postMaxImageMiB * MIB, job.imageMaxBytes ?? Infinity);
-  let remaining = Math.min(POST_MAX_TOTAL_BYTES, config.cacheMaxMiB * MIB);
+  const cacheLimit = config.cacheMaxMiB * MIB;
+  const sourceLimit = Math.min(POST_MAX_TOTAL_BYTES, cacheLimit);
+  let remaining = sourceLimit;
   const files: NonNullable<PluginExecution['files']> = [];
-  const outputs: NonNullable<PluginExecution['outputs']> = [];
   let note: XiaohongshuNote | undefined;
   if (images.length) {
     // The public enrichment omits the share token and CDN query parameters.
@@ -55,7 +57,6 @@ async function preparePost(
       Object.assign(image, { assetKey: key, status: 'ready', width: media.width, height: media.height, fetchedAt: Date.now() / 1000 });
       delete image.error;
       files.push({ key, path: media.path, type: 'image', role: 'content' });
-      if (mode === 'original') outputs.push({ kind: 'image', assetKey: key, assetRole: 'content' });
     } catch (error) {
       signal.throwIfAborted();
       image.status = 'failed';
@@ -63,8 +64,25 @@ async function preparePost(
       content.retrieval = { status: 'partial', error: 'XIAOHONGSHU_IMAGES_PARTIAL' };
     }
   }
-  if (mode === 'original') outputs.unshift({ kind: 'reply', text: xiaohongshuContentText(content) });
-  return { content, files, outputs };
+  if (mode === 'none') return { content, files };
+  const original = (notice = ''): Prepared => ({
+    content, files,
+    outputs: [
+      { kind: 'reply', text: notice + xiaohongshuContentText(content) },
+      ...files.map(file => ({ kind: 'image' as const, assetKey: file.key, assetRole: file.role })),
+    ],
+  });
+  if (mode === 'original') return original();
+  try {
+    const cards = await renderPostCards(content, files, workspace, maxBytes, cacheLimit - sourceLimit + remaining, signal);
+    return {
+      content, files: [...files, ...cards],
+      outputs: cards.map(file => ({ kind: 'image', assetKey: file.key, assetRole: file.role })),
+    };
+  } catch {
+    signal.throwIfAborted();
+    return original('排版图片生成失败，以下为原始图文。\n');
+  }
 }
 
 async function downloadVideo(

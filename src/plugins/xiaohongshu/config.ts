@@ -5,7 +5,7 @@ export const POST_MAX_IMAGES = 15;
 
 export interface XiaohongshuConfig extends PluginSettings {
   postEnhance: boolean;
-  postAutoSend: boolean;
+  postDisplay: 'off' | 'original' | 'card';
   postMaxImages: number;
   postMaxImageMiB: number;
   videoEnhance: boolean;
@@ -20,12 +20,12 @@ export interface XiaohongshuConfig extends PluginSettings {
 }
 
 export const XIAOHONGSHU_DEFAULTS: XiaohongshuConfig = {
-  postEnhance: true, postAutoSend: false, postMaxImages: 9, postMaxImageMiB: 10,
+  postEnhance: true, postDisplay: 'off', postMaxImages: 9, postMaxImageMiB: 10,
   videoEnhance: true, videoAutoSend: false, videoMaxDurationSeconds: 300, videoMaxResolution: 720, videoMaxMiB: 50,
   timeoutSeconds: 120, waitSeconds: 3, cacheHours: 24, cacheMaxMiB: 1024,
 };
 
-const switches = ['postEnhance', 'postAutoSend', 'videoEnhance', 'videoAutoSend'] as const;
+const switches = ['postEnhance', 'videoEnhance', 'videoAutoSend'] as const;
 const ranges = {
   postMaxImages: [1, POST_MAX_IMAGES], postMaxImageMiB: [1, 16], videoMaxDurationSeconds: [1, 3600],
   videoMaxResolution: [144, 1080], videoMaxMiB: [1, 256], timeoutSeconds: [10, 600], waitSeconds: [0, 30],
@@ -34,10 +34,16 @@ const ranges = {
 
 export function validateXiaohongshuConfig(input: unknown, current = XIAOHONGSHU_DEFAULTS): XiaohongshuConfig {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new Error('小红书插件配置必须为对象');
-  for (const key of Object.keys(input)) {
+  const { postAutoSend, ...updates } = input as PluginSettings;
+  if (Object.hasOwn(input, 'postAutoSend') && typeof postAutoSend !== 'boolean') throw new Error('小红书插件配置 postAutoSend 必须为布尔值');
+  for (const key of Object.keys(updates)) {
     if (!Object.hasOwn(XIAOHONGSHU_DEFAULTS, key)) throw new Error('小红书插件配置包含未知项目');
   }
-  const settings = { ...current, ...input };
+  const settings = { ...current, ...updates };
+  if (!Object.hasOwn(updates, 'postDisplay') && typeof postAutoSend === 'boolean') {
+    settings.postDisplay = postAutoSend ? 'original' : 'off';
+  }
+  if (!['off', 'original', 'card'].includes(settings.postDisplay)) throw new Error('小红书图文展示方式无效');
   for (const key of switches) {
     if (typeof settings[key] !== 'boolean') throw new Error(`小红书插件配置 ${key} 必须为布尔值`);
   }

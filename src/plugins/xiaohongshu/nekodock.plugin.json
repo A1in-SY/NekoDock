@@ -3,7 +3,7 @@
   "id": "xiaohongshu",
   "name": "小红书增强",
   "description": "解析图文与视频笔记，在原分享补充资料，并按实例设置回发图文或视频。",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "apiVersion": 1,
   "entries": { "console": "./index.js", "runner": "./runner.js" },
   "capabilities": ["content-enrichment", "video-download"],
@@ -13,7 +13,15 @@
     "type": "object",
     "properties": {
       "postEnhance": { "type": "boolean", "title": "图文上下文增强", "default": true, "group": "图文" },
-      "postAutoSend": { "type": "boolean", "title": "自动发送图文", "description": "发送笔记正文和取得的原图。", "default": false, "group": "图文" },
+      "postDisplay": {
+        "type": "string",
+        "title": "图文自动展示",
+        "description": "原始图文分别发送正文和配图。排版图片将标题、作者、正文和配图排成卡片。",
+        "enum": ["off", "original", "card"],
+        "enumLabels": ["关闭", "原始图文", "排版图片"],
+        "default": "off",
+        "group": "图文"
+      },
       "postMaxImages": { "type": "integer", "title": "每篇配图上限", "minimum": 1, "maximum": 15, "default": 9, "group": "图文" },
       "postMaxImageMiB": { "type": "integer", "title": "单张配图大小上限（MiB）", "minimum": 1, "maximum": 16, "default": 10, "group": "图文" },
       "videoEnhance": { "type": "boolean", "title": "视频上下文增强", "description": "读取作者、发布文案及可用的时长信息。", "default": true, "group": "视频" },

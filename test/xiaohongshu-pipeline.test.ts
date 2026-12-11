@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ConsoleDatabase } from '../src/console/database.js';
 import type { PluginContent, PluginRunnerJob, PluginSettings } from '../src/plugin-system/contracts.js';
+import { validateXiaohongshuConfig } from '../src/plugins/xiaohongshu/config.js';
 import { executeXiaohongshuJob } from '../src/plugins/xiaohongshu/runner.js';
 
 const pluginId = 'xiaohongshu';
@@ -14,7 +17,8 @@ const shareToken = 'synthetic-share-token';
 const directUrl = `${canonicalUrl}?xsec_token=${shareToken}&xsec_source=pc_share`;
 const shortUrl = 'https://xhslink.com/a/Synthetic123';
 const sourceId = 'synthetic-share';
-const disabled = { postEnhance: false, postAutoSend: false, videoEnhance: false, videoAutoSend: false };
+const disabled = { postEnhance: false, postDisplay: 'off', videoEnhance: false, videoAutoSend: false };
+const sourcePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGPUaLrEwMDAxAAGUAoAG94BgqFCKSEAAAAASUVORK5CYII=', 'base64');
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'nekodock-xiaohongshu-pipeline-'));
@@ -67,10 +71,12 @@ test('Console exposes independent Xiaohongshu settings and skips shares when all
   const videoGroup = schema.videoEnhance?.group;
   assert.ok(postGroup && videoGroup);
   assert.notEqual(postGroup, videoGroup);
-  assert.equal(schema.postAutoSend?.group, postGroup);
+  assert.equal(schema.postDisplay?.group, postGroup);
+  assert.deepEqual(schema.postDisplay?.enum, ['off', 'original', 'card']);
+  assert.deepEqual(schema.postDisplay?.enumLabels, ['关闭', '原始图文', '排版图片']);
   assert.equal(schema.videoAutoSend?.group, videoGroup);
   assert.equal(initial.config.postEnhance, true);
-  assert.equal(initial.config.postAutoSend, false);
+  assert.equal(initial.config.postDisplay, 'off');
   assert.equal(initial.config.videoEnhance, true);
   assert.equal(initial.config.videoAutoSend, false);
   assert.equal(initial.config.postMaxImages, 9);
@@ -84,11 +90,24 @@ test('Console exposes independent Xiaohongshu settings and skips shares when all
   assert.deepEqual(f.view().jobs, []);
 });
 
+test('Legacy automatic post sending maps to the original mode without changing video settings', () => {
+  const enabled = validateXiaohongshuConfig({ postEnhance: false, postAutoSend: true, videoAutoSend: true, postMaxImages: 3 });
+  assert.equal(enabled.postDisplay, 'original');
+  assert.equal(enabled.postEnhance, false);
+  assert.equal(enabled.videoAutoSend, true);
+  assert.equal(enabled.postMaxImages, 3);
+  assert.equal('postAutoSend' in enabled, false);
+  assert.equal(validateXiaohongshuConfig({ postAutoSend: false }).postDisplay, 'off');
+  assert.equal(validateXiaohongshuConfig({ postDisplay: 'card' }, enabled).postDisplay, 'card');
+  assert.throws(() => validateXiaohongshuConfig({ postDisplay: 'unknown' }));
+});
+
 for (const scenario of [
   { name: 'a post when only video actions are on', type: 'post', config: { videoEnhance: true, videoAutoSend: true }, context: false },
-  { name: 'a video when only post actions are on', type: 'video', config: { postEnhance: true, postAutoSend: true }, context: false },
+  { name: 'a video when only post actions are on', type: 'video', config: { postEnhance: true, postDisplay: 'card' }, context: false },
   { name: 'a context-only post', type: 'post', config: { postEnhance: true }, context: true, operation: 'prepare', mode: 'none' },
-  { name: 'a send-only post', type: 'post', config: { postAutoSend: true }, context: false, operation: 'prepare', mode: 'original' },
+  { name: 'a send-only original post', type: 'post', config: { postDisplay: 'original' }, context: false, operation: 'prepare', mode: 'original' },
+  { name: 'a send-only rendered post', type: 'post', config: { postDisplay: 'card' }, context: false, operation: 'prepare', mode: 'card' },
   { name: 'a send-only video of unknown duration', type: 'video', config: { videoAutoSend: true }, context: false, operation: 'download' },
   { name: 'a video beyond its configured duration limit', type: 'video', config: { videoEnhance: true, videoAutoSend: true, videoMaxDurationSeconds: 30 }, context: true, duration: 31 },
 ] as const) {
@@ -125,7 +144,7 @@ for (const scenario of [
 
 test('short and direct aliases for one Xiaohongshu post produce one enrichment and one prepare job', t => {
   const f = fixture(t);
-  f.enable({ ...disabled, postEnhance: true, postAutoSend: true });
+  f.enable({ ...disabled, postEnhance: true, postDisplay: 'original' });
   f.share(`${shortUrl} ${directUrl}`);
   const seen = new Set<string>();
   for (let index = 0; index < 2; index++) {
@@ -147,18 +166,17 @@ test('short and direct aliases for one Xiaohongshu post produce one enrichment a
 
 test('post preparation uses a refreshed CDN signature while keeping the same source picture', async t => {
   const f = fixture(t);
-  f.enable({ ...disabled, postEnhance: true, postAutoSend: true });
+  f.enable({ ...disabled, postEnhance: true, postDisplay: 'original' });
   f.share();
   const first = f.claim();
   assert.ok(first);
   const cdn = 'https://sns-webpic-qc.xhscdn.com';
   const oldUrl = `${cdn}/202612111215/${'a'.repeat(32)}/synthetic.png?sign=old`;
   const newUrl = `${cdn}/202612111220/${'b'.repeat(32)}/synthetic.png?sign=new`;
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGPUaLrEwMDAxAAGUAoAG94BgqFCKSEAAAAASUVORK5CYII=', 'base64');
   const signal = new AbortController().signal;
   let pageFetches = 0;
   const fetcher: typeof fetch = async url => {
-    if (String(url) === newUrl) return new Response(png, { headers: { 'content-type': 'image/png' } });
+    if (String(url) === newUrl) return new Response(sourcePng, { headers: { 'content-type': 'image/png' } });
     assert.equal(String(url), directUrl);
     const note = { noteId, type: 'normal', title: 'Synthetic note', imageList: [{ url: pageFetches++ === 0 ? oldUrl : newUrl }] };
     const state = { note: { noteDetailMap: { [noteId]: { note } } } };
@@ -178,4 +196,54 @@ test('post preparation uses a refreshed CDN signature while keeping the same sou
   assert.equal(prepared.files?.[0]?.key, image?.assetKey);
   assert.deepEqual(prepared.outputs?.map(output => output.kind), ['reply', 'image']);
   assert.equal(pageFetches, 2);
+});
+
+async function renderNote(t: TestContext, imageMaxBytes?: number) {
+  const f = fixture(t);
+  f.enable({ ...disabled, postEnhance: true, postDisplay: 'card' });
+  f.share();
+  const first = f.claim();
+  assert.ok(first);
+  const sourceUrl = 'https://sns-webpic-qc.xhscdn.com/synthetic.jpg';
+  const fetcher: typeof fetch = async url => {
+    if (String(url) === sourceUrl) return new Response(sourcePng, { headers: { 'content-type': 'image/png' } });
+    assert.equal(String(url), directUrl);
+    const note = { noteId, type: 'normal', title: 'Synthetic note', desc: 'Synthetic text', imageList: [{ url: sourceUrl }] };
+    return new Response(`<script>window.__INITIAL_STATE__=${JSON.stringify({ note: { noteDetailMap: { [noteId]: { note } } } })};</script>`);
+  };
+  const signal = new AbortController().signal;
+  const resolution = await executeXiaohongshuJob(first, f.root, signal, fetcher);
+  t.after(resolution.cleanup);
+  assert.ok(resolution.content);
+  f.complete(first, resolution.content);
+  const prepare = f.claim();
+  assert.ok(prepare);
+  const result = await executeXiaohongshuJob({ ...prepare, imageMaxBytes: imageMaxBytes ?? prepare.imageMaxBytes }, f.root, signal, fetcher);
+  t.after(result.cleanup);
+  return result;
+}
+
+const pillow = spawnSync('python3', ['-c', 'import PIL'], { stdio: 'ignore' }).status === 0;
+test('Rendered Xiaohongshu notes send the PNG card and retain the original picture for context', { skip: !pillow }, async t => {
+  const result = await renderNote(t);
+  const [source, card] = result.files ?? [];
+  assert.ok(source && card);
+  assert.equal(result.files?.length, 2);
+  assert.equal(source.role, 'content');
+  assert.deepEqual(await readFile(source.path), sourcePng);
+  assert.equal(card.role, 'presentation');
+  const bytes = await readFile(card.path);
+  assert.equal(bytes.toString('hex', 0, 8), '89504e470d0a1a0a');
+  assert.equal(bytes.readUInt32BE(16), 1080);
+  assert.deepEqual(result.outputs, [{ kind: 'image', assetKey: card.key, assetRole: 'presentation' }]);
+  assert.equal(result.content?.blocks?.find(block => block.type === 'image')?.image.assetKey, source.key);
+});
+
+test('A card above the image byte limit falls back to the note text and available pictures', async t => {
+  const result = await renderNote(t, sourcePng.length);
+  assert.deepEqual(result.files?.map(file => file.role), ['content']);
+  assert.deepEqual(result.outputs?.map(output => output.kind), ['reply', 'image']);
+  assert.match(result.outputs?.[0]?.text ?? '', /^排版图片生成失败，以下为原始图文。\n[\s\S]*Synthetic text/u);
+  assert.equal(result.outputs?.[1]?.assetRole, 'content');
+  assert.equal(result.content?.retrieval.status, 'ready');
 });

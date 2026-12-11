@@ -23,7 +23,7 @@ export default function createPlugin(manifest: PluginManifest): ContentPluginDef
     missingResourceText: '请提供小红书笔记分享链接。',
     shouldProcess(config) {
       const settings = validateXiaohongshuConfig(config);
-      return settings.postEnhance || settings.postAutoSend || settings.videoEnhance || settings.videoAutoSend;
+      return settings.postEnhance || settings.postDisplay !== 'off' || settings.videoEnhance || settings.videoAutoSend;
     },
     policy(config) {
       const settings = validateXiaohongshuConfig(config);
@@ -47,11 +47,11 @@ export default function createPlugin(manifest: PluginManifest): ContentPluginDef
         return { provideContext: settings.videoEnhance, download: settings.videoAutoSend && withinDuration ? mediaResource : undefined };
       }
       const hasImages = content.blocks?.some(block => block.type === 'image');
-      const prepare = settings.postAutoSend || (settings.postEnhance && hasImages);
+      const prepare = settings.postDisplay !== 'off' || (settings.postEnhance && hasImages);
       return {
         provideContext: settings.postEnhance,
         ...(prepare ? {
-          prepare: { mode: settings.postAutoSend ? 'original' : 'none', provideContext: settings.postEnhance, resource: mediaResource },
+          prepare: { mode: settings.postDisplay === 'off' ? 'none' : settings.postDisplay, provideContext: settings.postEnhance, resource: mediaResource },
         } : {}),
       };
     },

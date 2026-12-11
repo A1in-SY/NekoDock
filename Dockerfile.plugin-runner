@@ -25,6 +25,7 @@ COPY src/plugin-system/render ./dist/src/plugin-system/render
 COPY src/plugins/bilibili/render ./dist/src/plugins/bilibili/render
 COPY src/plugins/douyin/render ./dist/src/plugins/douyin/render
 COPY src/plugins/heybox/render ./dist/src/plugins/heybox/render
+COPY src/plugins/xiaohongshu/render ./dist/src/plugins/xiaohongshu/render
 ENV NODE_ENV=production PLUGIN_RUNNER_WORKDIR=/runner-work
 USER node
 CMD ["node", "dist/src/plugin-runner.js"]
